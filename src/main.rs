@@ -8,6 +8,7 @@
 
 mod lexer;
 mod token;
+mod ast;
 
 use lexer::Leksilo;
 use std::io::{self, Write};
