@@ -5,10 +5,12 @@
 //
 // Por ahora solo mostramos los tokens. Cuando tengamos parser e
 // intérprete, acá es donde se va a ejecutar el programa.
+#![allow(dead_code, unused_imports)]
 
 mod lexer;
 mod token;
 mod ast;
+mod parser;
 
 use lexer::Leksilo;
 use std::io::{self, Write};

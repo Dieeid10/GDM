@@ -108,7 +108,7 @@ pub struct Parametro {
 /// asignación, condición y ciclo.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ordo {
-    /// Asignación: guarda el resultado de `esprimo` en una variable.
+    /// Declaración: guarda el resultado de `esprimo` en una variable.
     ///
     /// "Estu" puede interpretarse como "Sea" o "Establece".
     Estu { nomo: String, tipo: Option<Tipo>, esprimo: Esprimo, linio: usize },
