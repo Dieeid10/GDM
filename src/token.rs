@@ -83,7 +83,7 @@ pub fn ŝlosilvorto(vorto: &str) -> Option<TokenTipo> {
         "vera" => TokenTipo::Vera,
         "malvera" => TokenTipo::Malvera,
         "nenio" => TokenTipo::Nenio,
-        "kaj" => TokenTipo::Kaj,
+        "kaj"  => TokenTipo::Kaj,
         "aŭ" | "aux" => TokenTipo::Au,
         "ne" => TokenTipo::Ne,
         "presu" => TokenTipo::Presu,

@@ -91,11 +91,25 @@ impl Leksilo {
                 let t = if self.kongruas('=') { TokenTipo::EgalaEgala } else { TokenTipo::Egala };
                 self.aldoni(t)
             }
+            '&' => {
+                if self.kongruas('&') {
+                    self.aldoni(TokenTipo::Kaj)
+                } else {
+                    self.eraro("'&' sola ne ekzistas. Por 'kaj', uzu 'kaj' aŭ '&&'.".into())
+                }
+            }
+            '|' => {
+                if self.kongruas('|') {
+                    self.aldoni(TokenTipo::Au)
+                } else {
+                    self.eraro("'|' sola ne ekzistas. Por 'aŭ', uzu 'aŭ' aŭ '||'.".into())
+                }
+            }
             '!' => {
                 if self.kongruas('=') {
                     self.aldoni(TokenTipo::NeEgala)
                 } else {
-                    self.eraro("'!' sola ne ekzistas. Por negi, uzu 'ne'.".into())
+                    self.aldoni(TokenTipo::Ne)
                 }
             }
             '>' => {
@@ -312,6 +326,14 @@ mod testoj {
         assert_eq!(
             tipoj("== != >= <= > <"),
             vec![EgalaEgala, NeEgala, PliEgala, MalpliEgala, Pli, Malpli, Fino]
+        );
+    }
+
+    #[test]
+    fn simboloj_logikaj() {
+        assert_eq!(
+            tipoj("&& || ne !"),
+            vec![Kaj, Au, Ne, Ne, Fino]
         );
     }
 

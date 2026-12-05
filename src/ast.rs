@@ -18,6 +18,36 @@ impl Tipo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Operatoro {
+    Aldono,        // +
+    Subtraho,      // -
+    Multipliko,    // *
+    Divido,        // /
+    Modulo,        // %
+    Egaleco,       // ==
+    NeEgaleco,     // !=
+    MalpliOlEgaleco, // <=
+    MalpliOl,      // <
+    PliOlEgaleco,  // >=
+    PliOl,         // >
+    Kaj,           // &&
+    Au,            // ||
+    Ne,            // !
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Esprimo {
+    Entjero(i64),
+    Reelo(f64),
+    Teksto(String),
+    Bulea(bool),
+    Nenio,
+    Variablo { nomo: String, linio: usize },
+    Akvoko { nomo: String, argumentoj: Vec<Esprimo>, linio: usize },
+    Unara { op: Operatoro, dekstra: Box<Esprimo>, linio: usize },
+}
+
 #[cfg(test)]
 mod testoj {
     use super::*;
