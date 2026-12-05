@@ -1,22 +1,42 @@
-// lexer.rs — Leksilo: convierte texto en tokens.
+// lexer.rs — Leksilo: convertidor léxico. Convierte texto en ladrillos llamados "tokens".
 //
-// Idea general: recorremos el texto caracter por caracter con dos "punteros":
-//   - `komenco`: donde empieza el token actual
-//   - `nuna`:    el caracter que estamos mirando ahora
-// Cuando reconocemos un token completo, lo guardamos y movemos `komenco`.
+// Idea general: recorremos el texto caracter por caracter con dos punteros:
+//   - `komenco` (inicio): posición donde comienza el token actual.
+//   - `nuna` (ahora): posición del caracter que se está examinando.
+// Cuando reconocemos un token completo, lo añadimos a `tokenoj` y movemos
+// `komenco` al siguiente caracter al comenzar el siguiente ciclo.
+//
+// Glosario breve de nombres esperanto usados aquí:
+// - leksilo = analizador léxico
+// - signo/signoj = caracter/caracteres
+// - komenco = inicio
+// - nuna = actual
+// - linio = línea
+// - tokenoj = tokens
+// - eraroj = errores
+// - antaŭeniri = avanzar
+// - rigardi = mirar
+// - aldoni = añadir
+// - eraro = error
+// - teksto = texto
+// - nombro = número
+// - identigilo = identificador
 
 use crate::token::{ŝlosilvorto, Token, TokenTipo};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Eraro {
     /// Línea de la fuente donde se produjo el error.
+    /// "linio" significa "línea" en Esperanto.
     pub linio: usize,
     /// Descripción legible del problema encontrado.
+    /// "mesaĝo" significa "mensaje".
     pub mesaĝo: String,
 }
 
 impl std::fmt::Display for Eraro {
     /// Representa el error con su número de línea para mostrarlo al usuario.
+    /// Ejemplo: "[linio 3] Eraro: Teksto ne fermita".
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "[linio {}] Eraro: {}", self.linio, self.mesaĝo)
     }
@@ -24,11 +44,18 @@ impl std::fmt::Display for Eraro {
 
 /// Convierte texto fuente en una secuencia de tokens y recopila los errores léxicos.
 pub struct Leksilo {
-    signoj: Vec<char>, // usamos Vec<char> (no bytes) para soportar ĉ ĝ ĥ ĵ ŝ ŭ sin dolor
+    /// Texto fuente dividido en caracteres Unicode para reconocer correctamente
+    /// las letras esperanto como ĉ, ĝ, ĥ, ĵ, ŝ y ŭ.
+    signoj: Vec<char>,
+    /// Índice donde comienza el token que se está leyendo.
     komenco: usize,
+    /// Índice del siguiente caracter a examinar.
     nuna: usize,
+    /// Línea física actual, empezando en 1.
     linio: usize,
+    /// Lista de tokens reconocidos hasta el momento.
     tokenoj: Vec<Token>,
+    /// Lista de errores léxicos encontrados hasta el momento.
     eraroj: Vec<Eraro>,
 }
 
@@ -36,6 +63,7 @@ impl Leksilo {
     /// Crea un lexer nuevo para el texto fuente recibido.
     ///
     /// Inicializa los índices al principio del texto y comienza a contar desde la línea 1.
+    /// "nova" significa "nuevo".
     pub fn nova(fonto: &str) -> Self {
         Leksilo {
             signoj: fonto.chars().collect(),
@@ -48,18 +76,23 @@ impl Leksilo {
     }
 
     /// Recorre todo el texto. Devuelve los tokens, o la lista de errores.
-    /// No frenamos en el primer error: así el usuario ve todos juntos.
+    /// "skani" significa "escaneo" o "analizar". No se detiene en el primer
+    /// error: así el usuario puede corregir varios problemas a la vez.
     pub fn skani(mut self) -> Result<Vec<Token>, Vec<Eraro>> {
         while !self.ĉe_fino() {
+            // Cada token nuevo comienza donde quedó el puntero actual.
             self.komenco = self.nuna;
             self.skani_tokenon();
         }
+        // El token Fino indica al parser que ya no quedan símbolos en la fuente.
         self.tokenoj.push(Token {
             tipo: TokenTipo::Fino,
             teksto: String::new(),
             linio: self.linio,
         });
 
+        // Si no hubo errores léxicos, entrega todos los tokens; si los hubo,
+        // no entrega tokens y devuelve únicamente la lista de errores.
         if self.eraroj.is_empty() {
             Ok(self.tokenoj)
         } else {
@@ -71,8 +104,10 @@ impl Leksilo {
     ///
     /// Revisa símbolos, literales, comentarios, espacios y caracteres desconocidos.
     fn skani_tokenon(&mut self) {
+        // Consume el primer caracter y decide qué tipo de token empieza.
         let c = self.antaŭeniri();
         match c {
+            // Signos de agrupación y separación.
             '(' => self.aldoni(TokenTipo::MaldekstraKrampo),
             ')' => self.aldoni(TokenTipo::DekstraKrampo),
             '{' => self.aldoni(TokenTipo::MaldekstraVinkto),
@@ -86,7 +121,8 @@ impl Leksilo {
             '*' => self.aldoni(TokenTipo::Stelo),
             '%' => self.aldoni(TokenTipo::Procento),
 
-            // Simbolos que pueden ser de 1 o 2 caracteres: miramos el siguiente.
+            // Símbolos que pueden tener una o dos apariciones: se mira el siguiente
+            // caracter para distinguir, por ejemplo, "=" de "==".
             '=' => {
                 let t = if self.kongruas('=') { TokenTipo::EgalaEgala } else { TokenTipo::Egala };
                 self.aldoni(t)
@@ -95,6 +131,7 @@ impl Leksilo {
                 if self.kongruas('&') {
                     self.aldoni(TokenTipo::Kaj)
                 } else {
+                    // "ne ekzistas" = no existe. '&' solo no es válido.
                     self.eraro("'&' sola ne ekzistas. Por 'kaj', uzu 'kaj' aŭ '&&'.".into())
                 }
             }
@@ -102,10 +139,12 @@ impl Leksilo {
                 if self.kongruas('|') {
                     self.aldoni(TokenTipo::Au)
                 } else {
+                    // "aŭ" significa "o".
                     self.eraro("'|' sola ne ekzistas. Por 'aŭ', uzu 'aŭ' aŭ '||'.".into())
                 }
             }
             '!' => {
+                // "!=" es desigualdad y "!" es negación.
                 if self.kongruas('=') {
                     self.aldoni(TokenTipo::NeEgala)
                 } else {
@@ -121,7 +160,8 @@ impl Leksilo {
                 self.aldoni(t)
             }
 
-            // '/' puede ser division o el inicio de un comentario "//".
+            // '/' puede ser división (`Oblikvo`) o el inicio de un comentario "//".
+            // El comentario continúa hasta el salto de línea y no genera token.
             '/' => {
                 if self.kongruas('/') {
                     while self.rigardi() != '\n' && !self.ĉe_fino() {
@@ -136,11 +176,14 @@ impl Leksilo {
             ' ' | '\r' | '\t' => {}
             '\n' => self.linio += 1,
 
+            // Las comillas inician una cadena de texto.
             '"' => self.teksto(),
 
+            // Dígitos ASCII inician números; letras y "_" inician identificadores.
             c if c.is_ascii_digit() => self.nombro(),
             c if c.is_alphabetic() || c == '_' => self.identigilo(),
 
+            // Cualquier otro caracter no es parte de la sintaxis léxica conocida.
             c => self.eraro(format!("Neatendita signo: '{c}'")),
         }
     }
@@ -151,6 +194,7 @@ impl Leksilo {
     ///
     /// Permite saltos de línea dentro del literal y informa un error si no existe el cierre.
     fn teksto(&mut self) {
+        // Avanza hasta encontrar la comilla de cierre o el final del archivo.
         while self.rigardi() != '"' && !self.ĉe_fino() {
             if self.rigardi() == '\n' {
                 self.linio += 1;
@@ -158,12 +202,13 @@ impl Leksilo {
             self.antaŭeniri();
         }
         if self.ĉe_fino() {
+            // "ne fermita" significa "no cerrado"; falta la comilla final.
             self.eraro("Teksto ne fermita: mankas '\"'.".into());
             return;
         }
         self.antaŭeniri(); // la comilla de cierre
 
-        // El valor es lo que está entre las comillas.
+        // El valor contiene los caracteres que están entre las dos comillas.
         let valoro: String = self.signoj[self.komenco + 1..self.nuna - 1].iter().collect();
         self.aldoni(TokenTipo::Teksto(valoro));
     }
@@ -173,10 +218,12 @@ impl Leksilo {
     /// Solo interpreta una parte decimal cuando hay al menos un dígito después del punto.
     fn nombro(&mut self) {
         let mut havas_punkton = false;
+        // Primero se leen todos los dígitos de la parte entera.
         while self.rigardi().is_ascii_digit() {
             self.antaŭeniri();
         }
-        // Parte decimal: solo si después del '.' viene un dígito (así "5." no se come el punto).
+        // Parte decimal: solo se acepta si después del '.' viene un dígito.
+        // Así, "5." conserva el punto como un símbolo separado.
         if self.rigardi() == '.' && self.rigardi_sekvan().is_ascii_digit() {
             havas_punkton = true;
             self.antaŭeniri();
@@ -191,6 +238,7 @@ impl Leksilo {
         } else {
             match teksto.parse::<i64>() {
                 Ok(valoro) => self.aldoni(TokenTipo::Entjero(valoro)),
+                // "tro granda" significa "demasiado grande".
                 Err(_) => self.eraro(format!("Entjero tro granda: '{}'", teksto)),
             }
         }
@@ -201,11 +249,14 @@ impl Leksilo {
     /// Los nombres pueden contener caracteres alfanuméricos y guiones bajos. Las formas escritas
     /// con el sistema x, como `cxiuj`, se convierten a su representación con superíndices.
     fn identigilo(&mut self) {
+        // Un identificador puede contener letras Unicode, dígitos y guiones bajos.
         while self.rigardi().is_alphanumeric() || self.rigardi() == '_' {
             self.antaŭeniri();
         }
-        // Normalizamos el sistema x: "cxiuj" y "ĉiuj" son el MISMO nombre.
+        // Primero normaliza cx→ĉ, gx→ĝ, etc.
+        // Después convierte "cxiuj" en "ĉiuj", que es el mismo identificador.
         let vorto = x_sistemo_al_supersignoj(&self.nuna_teksto());
+        // `ŝlosilvorto` busca una palabra reservada; si no existe, crea un identificador.
         let tipo = ŝlosilvorto(&vorto).unwrap_or(TokenTipo::Identigilo(vorto));
         self.aldoni(tipo);
     }
@@ -213,11 +264,13 @@ impl Leksilo {
     // ---------- Ayudantes ----------
 
     /// Indica si el puntero ya pasó la última posición del texto fuente.
+    /// "ĉe_fino" significa "al final".
     fn ĉe_fino(&self) -> bool {
         self.nuna >= self.signoj.len()
     }
 
     /// Consume el caracter actual y lo devuelve.
+    /// "antaŭeniri" significa "avanzar".
     fn antaŭeniri(&mut self) -> char {
         let c = self.signoj[self.nuna];
         self.nuna += 1;
@@ -225,16 +278,19 @@ impl Leksilo {
     }
 
     /// Mira el caracter actual SIN consumirlo.
+    /// Si ya no quedan caracteres, devuelve el caracter nulo '\0'.
     fn rigardi(&self) -> char {
         self.signoj.get(self.nuna).copied().unwrap_or('\0')
     }
 
     /// Mira el caracter situado inmediatamente después del actual sin consumirlo.
+    /// "sekvan" significa "siguiente".
     fn rigardi_sekvan(&self) -> char {
         self.signoj.get(self.nuna + 1).copied().unwrap_or('\0')
     }
 
     /// Si el caracter actual es `atendita`, lo consume y devuelve true.
+    /// "kongruas" significa "coincide".
     fn kongruas(&mut self, atendita: char) -> bool {
         if self.rigardi() == atendita {
             self.nuna += 1;
@@ -245,17 +301,20 @@ impl Leksilo {
     }
 
     /// Devuelve el texto comprendido desde el inicio del token actual hasta el puntero actual.
+    /// Se usa para guardar el texto original en `Token.teksto`.
     fn nuna_teksto(&self) -> String {
         self.signoj[self.komenco..self.nuna].iter().collect()
     }
 
     /// Agrega un token a la lista usando el texto y la línea correspondientes al token actual.
+    /// "aldoni" significa "añadir".
     fn aldoni(&mut self, tipo: TokenTipo) {
         let teksto = self.nuna_teksto();
         self.tokenoj.push(Token { tipo, teksto, linio: self.linio });
     }
 
     /// Registra un error léxico junto con la línea donde fue encontrado.
+    /// "mesaĝo" significa "mensaje".
     fn eraro(&mut self, mesaĝo: String) {
         self.eraroj.push(Eraro { linio: self.linio, mesaĝo });
     }
@@ -263,10 +322,18 @@ impl Leksilo {
 
 /// cx→ĉ, gx→ĝ, hx→ĥ, jx→ĵ, sx→ŝ, ux→ŭ (y mayúsculas).
 /// El esperanto no usa la letra x, así que no hay ambigüedad.
+///
+/// Convierte el sistema x a las letras con superíndices que usa Esperanto.
+/// Por ejemplo:
+/// - cx → ĉ
+/// - gx → ĝ
+/// - ux → ŭ
 pub fn x_sistemo_al_supersignoj(vorto: &str) -> String {
     let mut rezulto = String::with_capacity(vorto.len());
     let mut signoj = vorto.chars().peekable();
     while let Some(c) = signoj.next() {
+        // Solo reemplaza una letra seguida de x/X.
+        // `anstataŭo` significa "reemplazo".
         let anstataŭo = match (c, signoj.peek()) {
             ('c', Some('x' | 'X')) => Some('ĉ'),
             ('g', Some('x' | 'X')) => Some('ĝ'),
@@ -293,18 +360,22 @@ pub fn x_sistemo_al_supersignoj(vorto: &str) -> String {
     rezulto
 }
 
-// ---------- Tests ----------
-// Correlos con: cargo test
+// ---------- Pruebas / Testoj ----------
+// "testoj" significa "pruebas".
+// Ejecutarlas con: cargo test
 
 #[cfg(test)]
 mod testoj {
     use super::*;
+    // Importa todas las variantes de TokenTipo para escribir las pruebas de forma breve.
     use TokenTipo::*;
 
+    /// Función auxiliar: analiza una fuente y devuelve solo los tipos de sus tokens.
     fn tipoj(fonto: &str) -> Vec<TokenTipo> {
         Leksilo::nova(fonto).skani().unwrap().into_iter().map(|t| t.tipo).collect()
     }
 
+    /// Comprueba que "estu" (establecer) reconozca el nombre, "=" y el número.
     #[test]
     fn deklaro_de_variablo() {
         assert_eq!(
@@ -313,6 +384,7 @@ mod testoj {
         );
     }
 
+    /// Comprueba los literales entero y real.
     #[test]
     fn tipoj_de_nombroj() {
         assert_eq!(
@@ -321,6 +393,7 @@ mod testoj {
         );
     }
 
+    /// Comprueba operadores de igualdad y comparación con uno o dos caracteres.
     #[test]
     fn simboloj_de_du_signoj() {
         assert_eq!(
@@ -329,6 +402,7 @@ mod testoj {
         );
     }
 
+    /// Comprueba operadores lógicos: "kaj" (y), "aŭ" (o) y "ne" (no).
     #[test]
     fn simboloj_logikaj() {
         assert_eq!(
@@ -337,6 +411,7 @@ mod testoj {
         );
     }
 
+    /// Comprueba todas las palabras reservadas esperanto.
     #[test]
     fn ŝlosilvortoj() {
         assert_eq!(
@@ -345,6 +420,7 @@ mod testoj {
         );
     }
 
+    /// Comprueba la equivalencia entre el sistema x y las letras esperanto.
     #[test]
     fn x_sistemo() {
         // "aux" es la misma palabra clave que "aŭ"
@@ -353,6 +429,7 @@ mod testoj {
         assert_eq!(tipoj("cxiuj"), tipoj("ĉiuj"));
     }
 
+    /// Comprueba cadenas de texto y números decimales.
     #[test]
     fn teksto_kaj_decimaloj() {
         assert_eq!(
@@ -361,6 +438,7 @@ mod testoj {
         );
     }
 
+    /// Comprueba que un comentario se ignore y que el token siguiente conserve la línea 2.
     #[test]
     fn komentoj_kaj_linioj() {
         let tokenoj = Leksilo::nova("// komento\nestu a = 1;").skani().unwrap();
@@ -368,6 +446,7 @@ mod testoj {
         assert_eq!(tokenoj[0].linio, 2);
     }
 
+    /// Comprueba que el lexer informe varios errores y conserve sus líneas.
     #[test]
     fn eraroj() {
         let eraroj = Leksilo::nova("estu x = @;\n\"ne fermita").skani().unwrap_err();

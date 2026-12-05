@@ -1,13 +1,13 @@
-# gdp
+# gdm
 
 > *Por homoj, de homoj* — Por humanos, de humanos.
 
-gdp (nombre provisorio) es un lenguaje de programación con palabras clave en **esperanto**, escrito en Rust
+gdm (nombre provisorio) es un lenguaje de programación con palabras clave en **esperanto**, escrito en Rust
 como proyecto de aprendizaje: entender cómo funciona un lenguaje por dentro.
 
 ## Palabras clave
 
-| gdp        | Significado                  | Equivale a |
+| gdm        | Significado                  | Equivale a |
 |------------|------------------------------|------------|
 | `estu`     | "que sea" (de *esti*, ser)   | `let`      |
 | `funkcio`  | función                      | `fn`       |
@@ -30,7 +30,7 @@ en vez de `ĉ ĝ ĥ ĵ ŝ ŭ`. `cxiuj` y `ĉiuj` son el mismo nombre.
 
 ```bash
 cargo run                              # consola interactiva
-cargo run -- ekzemploj/saluton.gdp    # ejecutar un archivo
+cargo run -- ekzemploj/saluton.gdm    # ejecutar un archivo
 cargo test                             # correr los tests
 ```
 
