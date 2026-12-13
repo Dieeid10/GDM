@@ -21,26 +21,10 @@
 // - teksto = texto
 // - nombro = número
 // - identigilo = identificador
+// - eskapo = escape
 
+use crate::eraro::Eraro;
 use crate::token::{ŝlosilvorto, Token, TokenTipo};
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Eraro {
-    /// Línea de la fuente donde se produjo el error.
-    /// "linio" significa "línea" en Esperanto.
-    pub linio: usize,
-    /// Descripción legible del problema encontrado.
-    /// "mesaĝo" significa "mensaje".
-    pub mesaĝo: String,
-}
-
-impl std::fmt::Display for Eraro {
-    /// Representa el error con su número de línea para mostrarlo al usuario.
-    /// Ejemplo: "[linio 3] Eraro: Teksto ne fermita".
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[linio {}] Eraro: {}", self.linio, self.mesaĝo)
-    }
-}
 
 /// Convierte texto fuente en una secuencia de tokens y recopila los errores léxicos.
 pub struct Leksilo {
@@ -76,7 +60,7 @@ impl Leksilo {
     }
 
     /// Recorre todo el texto. Devuelve los tokens, o la lista de errores.
-    /// "skani" significa "escaneo" o "analizar". No se detiene en el primer
+    /// "skani" significa "escanear". No se detiene en el primer
     /// error: así el usuario puede corregir varios problemas a la vez.
     pub fn skani(mut self) -> Result<Vec<Token>, Vec<Eraro>> {
         while !self.ĉe_fino() {
@@ -192,24 +176,61 @@ impl Leksilo {
 
     /// Lee desde la comilla inicial hasta la comilla de cierre y crea un token de texto.
     ///
-    /// Permite saltos de línea dentro del literal y informa un error si no existe el cierre.
+    /// El valor se arma caracter por caracter para poder interpretar las
+    /// secuencias de escape:
+    ///   \"  comilla        \\  barra invertida
+    ///   \n  salto de línea \t  tabulación
+    ///   \r  retorno de carro
+    /// Permite saltos de línea reales dentro del literal e informa un error si no
+    /// existe la comilla de cierre o si aparece un escape desconocido.
     fn teksto(&mut self) {
-        // Avanza hasta encontrar la comilla de cierre o el final del archivo.
-        while self.rigardi() != '"' && !self.ĉe_fino() {
-            if self.rigardi() == '\n' {
-                self.linio += 1;
-            }
-            self.antaŭeniri();
-        }
-        if self.ĉe_fino() {
-            // "ne fermita" significa "no cerrado"; falta la comilla final.
-            self.eraro("Teksto ne fermita: mankas '\"'.".into());
-            return;
-        }
-        self.antaŭeniri(); // la comilla de cierre
+        // Línea donde empieza el texto: si no se cierra, el error apunta acá,
+        // que es donde el usuario tiene que mirar.
+        let komenca_linio = self.linio;
+        let mut valoro = String::new();
 
-        // El valor contiene los caracteres que están entre las dos comillas.
-        let valoro: String = self.signoj[self.komenco + 1..self.nuna - 1].iter().collect();
+        loop {
+            if self.ĉe_fino() {
+                // "ne fermita" significa "no cerrado"; falta la comilla final.
+                self.eraroj.push(Eraro {
+                    linio: komenca_linio,
+                    mesaĝo: "Teksto ne fermita: mankas '\"'.".into(),
+                });
+                return;
+            }
+            let c = self.antaŭeniri();
+            match c {
+                '"' => break, // la comilla de cierre
+                '\n' => {
+                    self.linio += 1;
+                    valoro.push('\n');
+                }
+                '\\' => {
+                    if self.ĉe_fino() {
+                        // El archivo terminó justo después de '\': el bucle
+                        // informará el texto no cerrado en la próxima vuelta.
+                        continue;
+                    }
+                    let eskapo = self.antaŭeniri();
+                    match eskapo {
+                        'n' => valoro.push('\n'),
+                        't' => valoro.push('\t'),
+                        'r' => valoro.push('\r'),
+                        '"' => valoro.push('"'),
+                        '\\' => valoro.push('\\'),
+                        alia => {
+                            if alia == '\n' {
+                                self.linio += 1;
+                            }
+                            // "nekonata eskapo" = escape desconocido.
+                            self.eraro(format!("Nekonata eskapo: '\\{alia}'"));
+                        }
+                    }
+                }
+                alia => valoro.push(alia),
+            }
+        }
+
         self.aldoni(TokenTipo::Teksto(valoro));
     }
 
@@ -248,13 +269,16 @@ impl Leksilo {
     ///
     /// Los nombres pueden contener caracteres alfanuméricos y guiones bajos. Las formas escritas
     /// con el sistema x, como `cxiuj`, se convierten a su representación con superíndices.
+    ///
+    /// Ojo: la conversión se aplica a TODO identificador. Como el esperanto no usa
+    /// la letra x, es correcto, pero un nombre como `flux` se convierte en `flŭ`.
     fn identigilo(&mut self) {
         // Un identificador puede contener letras Unicode, dígitos y guiones bajos.
         while self.rigardi().is_alphanumeric() || self.rigardi() == '_' {
             self.antaŭeniri();
         }
-        // Primero normaliza cx→ĉ, gx→ĝ, etc.
-        // Después convierte "cxiuj" en "ĉiuj", que es el mismo identificador.
+        // Normaliza cx→ĉ, gx→ĝ, etc.: "cxiuj" y "ĉiuj" son el mismo identificador,
+        // y "aux" llega a `ŝlosilvorto` ya convertido en "aŭ".
         let vorto = x_sistemo_al_supersignoj(&self.nuna_teksto());
         // `ŝlosilvorto` busca una palabra reservada; si no existe, crea un identificador.
         let tipo = ŝlosilvorto(&vorto).unwrap_or(TokenTipo::Identigilo(vorto));
@@ -289,10 +313,10 @@ impl Leksilo {
         self.signoj.get(self.nuna + 1).copied().unwrap_or('\0')
     }
 
-    /// Si el caracter actual es `atendita`, lo consume y devuelve true.
-    /// "kongruas" significa "coincide".
-    fn kongruas(&mut self, atendita: char) -> bool {
-        if self.rigardi() == atendita {
+    /// Si el caracter actual es `atendata`, lo consume y devuelve true.
+    /// "kongruas" significa "coincide"; "atendata" significa "esperado".
+    fn kongruas(&mut self, atendata: char) -> bool {
+        if self.rigardi() == atendata {
             self.nuna += 1;
             true
         } else {
@@ -387,10 +411,7 @@ mod testoj {
     /// Comprueba los literales entero y real.
     #[test]
     fn tipoj_de_nombroj() {
-        assert_eq!(
-            tipoj("7 7.5"),
-            vec![Entjero(7), Reelo(7.5), Fino]
-        );
+        assert_eq!(tipoj("7 7.5"), vec![Entjero(7), Reelo(7.5), Fino]);
     }
 
     /// Comprueba operadores de igualdad y comparación con uno o dos caracteres.
@@ -405,10 +426,7 @@ mod testoj {
     /// Comprueba operadores lógicos: "kaj" (y), "aŭ" (o) y "ne" (no).
     #[test]
     fn simboloj_logikaj() {
-        assert_eq!(
-            tipoj("&& || ne !"),
-            vec![Kaj, Au, Ne, Ne, Fino]
-        );
+        assert_eq!(tipoj("&& || ne !"), vec![Kaj, Au, Ne, Ne, Fino]);
     }
 
     /// Comprueba todas las palabras reservadas esperanto.
@@ -438,6 +456,38 @@ mod testoj {
         );
     }
 
+    /// Comprueba las secuencias de escape dentro de un texto.
+    #[test]
+    fn eskapoj() {
+        assert_eq!(
+            tipoj(r#""li diris \"saluton\"\n\tkaj \\ foriris""#),
+            vec![Teksto("li diris \"saluton\"\n\tkaj \\ foriris".into()), Fino]
+        );
+    }
+
+    /// Un escape desconocido es un error, pero el lexer sigue leyendo.
+    #[test]
+    fn nekonata_eskapo() {
+        let eraroj = Leksilo::nova(r#""\q" estu"#).skani().unwrap_err();
+        assert_eq!(eraroj.len(), 1);
+        assert_eq!(eraroj[0].mesaĝo, "Nekonata eskapo: '\\q'");
+    }
+
+    /// Un texto que termina en '\' sin cerrar se informa como no cerrado, sin pánico.
+    #[test]
+    fn teksto_finiĝas_per_eskapo() {
+        let eraroj = Leksilo::nova("\"abc\\").skani().unwrap_err();
+        assert_eq!(eraroj.len(), 1);
+        assert_eq!(eraroj[0].mesaĝo, "Teksto ne fermita: mankas '\"'.");
+    }
+
+    /// Un texto no cerrado informa la línea donde EMPIEZA, no donde termina el archivo.
+    #[test]
+    fn ne_fermita_teksto_montras_komencan_linion() {
+        let eraroj = Leksilo::nova("estu a = 1;\n\"abc\nd\ne").skani().unwrap_err();
+        assert_eq!(eraroj[0].linio, 2);
+    }
+
     /// Comprueba que un comentario se ignore y que el token siguiente conserve la línea 2.
     #[test]
     fn komentoj_kaj_linioj() {
@@ -452,5 +502,6 @@ mod testoj {
         let eraroj = Leksilo::nova("estu x = @;\n\"ne fermita").skani().unwrap_err();
         assert_eq!(eraroj.len(), 2);
         assert_eq!(eraroj[0].linio, 1);
+        assert_eq!(eraroj[1].linio, 2);
     }
 }

@@ -1,0 +1,19 @@
+// test.gdm
+estu nomo = "Diego";
+presu "Saluton, " + nomo + "!";
+
+funkcio kvadrato(n: entjero): entjero {
+    redonu n * n;
+}
+
+estu i = 1;
+dum i <= 5 {
+    presu i + " × " + i + " = " + kvadrato(i);
+    i = i + 1;
+}
+
+se kvadrato(4) > 10 {
+    presu "granda!";
+} alie {
+    presu "malgranda";
+}

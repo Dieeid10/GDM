@@ -31,6 +31,17 @@ impl Tipo {
             _ => None,
         }
     }
+
+    /// Nombre del tipo tal como se escribe en gdm. Se usa en mensajes de error.
+    /// "nomo" significa "nombre".
+    pub fn nomo(&self) -> &'static str {
+        match self {
+            Tipo::Entjero => "entjero",
+            Tipo::Reelo => "reelo",
+            Tipo::Teksto => "teksto",
+            Tipo::Bulea => "bulea",
+        }
+    }
 }
 
 /// Operador que puede aparecer dentro de una expresión.
@@ -39,11 +50,13 @@ impl Tipo {
 /// Los nombres están en Esperanto:
 /// Aldono (Suma), Subtraho (Resta), Multipliko (Multiplicación),
 /// Divido (División), Modulo (Módulo), Egaleco (Igualdad),
-/// NeEgaleco (Desigualdad), Kaj (Y), Au (O) y Ne (Negación).
+/// NeEgaleco (Desigualdad), Kaj (Y), Au (O), Ne (Negación lógica)
+/// y Negativo (cambio de signo).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Operatoro {
+    // --- Binarios ---
     Aldono,          // +: aldono / suma
-    Subtraho,        // -: subtraho / resta
+    Subtraho,        // -: subtraho / resta (a - b)
     Multipliko,      // *: multipliko / multiplicación
     Divido,          // /: divido / división
     Modulo,          // %: modulo / módulo o resto
@@ -55,7 +68,35 @@ pub enum Operatoro {
     PliOl,           // >: pli ol / mayor que
     Kaj,             // &&: kaj / y lógico
     Au,              // ||: aŭ / o lógico
-    Ne,              // !: ne / negación lógica
+
+    // --- Unarios ---
+    Ne,       // !: ne / negación lógica (ne vera -> malvera)
+    Negativo, // -: negativo / cambio de signo (-5). Distinto de Subtraho,
+              //    que siempre tiene dos operandos.
+}
+
+impl Operatoro {
+    /// Símbolo del operador, para mostrarlo en mensajes de error.
+    /// "simbolo" significa "símbolo".
+    pub fn simbolo(&self) -> &'static str {
+        match self {
+            Operatoro::Aldono => "+",
+            Operatoro::Subtraho => "-",
+            Operatoro::Multipliko => "*",
+            Operatoro::Divido => "/",
+            Operatoro::Modulo => "%",
+            Operatoro::Egaleco => "==",
+            Operatoro::NeEgaleco => "!=",
+            Operatoro::MalpliOlEgaleco => "<=",
+            Operatoro::MalpliOl => "<",
+            Operatoro::PliOlEgaleco => ">=",
+            Operatoro::PliOl => ">",
+            Operatoro::Kaj => "kaj",
+            Operatoro::Au => "aŭ",
+            Operatoro::Ne => "ne",
+            Operatoro::Negativo => "-",
+        }
+    }
 }
 
 /// Valor o operación que puede evaluarse dentro de una expresión.
@@ -92,9 +133,10 @@ pub enum Esprimo {
     ///
     /// `maldekstra` significa "izquierda", `dekstra` significa "derecha".
     /// Ambos se almacenan como `Box<Esprimo>` para representar el AST recursivamente.
-    Binara { op: Operatoro, maldekstra: Box<Esprimo>, dekstra: Box<Esprimo>, linio: usize }
+    Binara { op: Operatoro, maldekstra: Box<Esprimo>, dekstra: Box<Esprimo>, linio: usize },
 }
 
+/// Parámetro de una función: nombre, tipo declarado y línea.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parametro {
     pub nomo: String,
@@ -102,13 +144,16 @@ pub struct Parametro {
     pub linio: usize,
 }
 
-/// Orden o instrucción que puede ejecutar el programa.
+/// Instrucción que puede ejecutar el programa.
 ///
-/// Las variantes forman la parte ejecutable del AST:
-/// asignación, condición y ciclo.
+/// "Ordono" significa "mandato" u "orden que se da" (de ordoni = ordenar, mandar).
+/// No confundir con "ordo", que es "orden" en el sentido de organización.
+///
+/// Todas las variantes guardan `linio` para poder informar errores
+/// en tiempo de ejecución con la línea correcta.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Ordo {
-    /// Declaración: guarda el resultado de `esprimo` en una variable.
+pub enum Ordono {
+    /// Declaración: guarda el resultado de `esprimo` en una variable nueva.
     ///
     /// "Estu" puede interpretarse como "Sea" o "Establece".
     Estu { nomo: String, tipo: Option<Tipo>, esprimo: Esprimo, linio: usize },
@@ -116,20 +161,23 @@ pub enum Ordo {
     ///
     /// `kondiĉo` significa "condición", `tiam` significa "entonces" y
     /// `alie` significa "en otro caso". `alie` es opcional.
-    Se { kondiĉo: Esprimo, tiam: Vec<Ordo>, alie: Option<Vec<Ordo>>, linio: usize },
+    Se { kondiĉo: Esprimo, tiam: Vec<Ordono>, alie: Option<Vec<Ordono>>, linio: usize },
     /// Ciclo mientras se cumple una condición.
     ///
     /// `kondiĉo` es la condición y `korpo` ("cuerpo") contiene las órdenes
     /// que se repiten.
-    Dum { kondiĉo: Esprimo, korpo: Vec<Ordo>, linio: usize },
+    Dum { kondiĉo: Esprimo, korpo: Vec<Ordono>, linio: usize },
+    /// Asignación a una variable que ya existe ("asigno" = asignación).
     Asigno { nomo: String, esprimo: Esprimo, linio: usize },
-    Presu(Esprimo),
-    EsprimoOrdo(Esprimo),
+    /// Imprime el valor de una expresión ("presu" = imprimí).
+    Presu { esprimo: Esprimo, linio: usize },
+    /// Expresión usada como instrucción, por ejemplo una llamada: `saluti();`.
+    EsprimoOrdono { esprimo: Esprimo, linio: usize },
+    /// Devuelve un valor desde una función ("redonu" = devolvé).
     Redonu { esprimo: Option<Esprimo>, linio: usize },
-    Funkcio { nomo: String, parametroj: Vec<Parametro>, korpo: Vec<Ordo>, redonas: Option<Tipo>, linio: usize },
+    /// Definición de función. `redonas` ("devuelve") es el tipo de retorno, si lo hay.
+    Funkcio { nomo: String, parametroj: Vec<Parametro>, korpo: Vec<Ordono>, redonas: Option<Tipo>, linio: usize },
 }
-
-
 
 #[cfg(test)]
 mod testoj {
