@@ -1,0 +1,15 @@
+// zumzum.gdm — FizzBuzz en esperanto.
+// Múltiplos de 3: "Fiz", de 5: "Buz", de ambos: "FizBuz".
+
+funkcio zumzum(n: entjero): teksto {
+    se n % 15 == 0 { redonu "FizBuz"; }
+    alie se n % 3 == 0 { redonu "Fiz"; }
+    alie se n % 5 == 0 { redonu "Buz"; }
+    redonu "" + n;
+}
+
+estu i = 1;
+dum i <= 15 {
+    presu zumzum(i);
+    i = i + 1;
+}

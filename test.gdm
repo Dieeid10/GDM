@@ -1,19 +1,123 @@
-// test.gdm
-estu nomo = "Diego";
-presu "Saluton, " + nomo + "!";
+// test.gdm — Prueba de clases, objetos, herencia e interfaces.
 
-funkcio kvadrato(n: entjero): entjero {
-    redonu n * n;
+interfaco Formo {
+    funkcio areo(): reelo;
+    funkcio nomo(): teksto;
 }
 
-estu i = 1;
-dum i <= 5 {
-    presu i + " × " + i + " = " + kvadrato(i);
-    i = i + 1;
+klaso Rektangulo realigas Formo {
+    larĝo: reelo;
+    alto: reelo;
+
+    konstruilo(larĝo: reelo, alto: reelo) {
+        mem.larĝo = larĝo;
+        mem.alto = alto;
+    }
+
+    funkcio areo(): reelo {
+        redonu mem.larĝo * mem.alto;
+    }
+
+    funkcio nomo(): teksto {
+        redonu "rektangulo";
+    }
 }
 
-se kvadrato(4) > 10 {
-    presu "granda!";
-} alie {
-    presu "malgranda";
+// Herencia: un cuadrado es un rectángulo con lados iguales.
+klaso Kvadrato etendas Rektangulo {
+    konstruilo(flanko: reelo) {
+        patro(flanko, flanko);
+    }
+
+    funkcio nomo(): teksto {
+        redonu "kvadrato (" + patro.nomo() + " kun egalaj flankoj)";
+    }
 }
+
+klaso Cirklo realigas Formo {
+    radiuso: reelo;
+
+    konstruilo(radiuso: reelo) {
+        mem.radiuso = radiuso;
+    }
+
+    funkcio areo(): reelo {
+        redonu 3.14159 * mem.radiuso * mem.radiuso;
+    }
+
+    funkcio nomo(): teksto {
+        redonu "cirklo";
+    }
+}
+
+// Acepta cualquier Formo, sin importar la clase.
+funkcio montri(f: Formo) {
+    presu f.nomo() + ": areo = " + f.areo();
+}
+
+presu "--- 1. Formoj ---";
+montri(nova Rektangulo(3, 4));
+montri(nova Kvadrato(5));
+montri(nova Cirklo(1));
+
+presu "--- 2. Referencoj ---";
+estu a = nova Kvadrato(2);
+estu b = a;
+b.larĝo = 10;
+presu a.larĝo;
+presu a == b;
+presu a == nova Kvadrato(10);
+
+presu "--- 3. Ligita listo ---";
+klaso Nodo {
+    valoro: entjero;
+    sekva: Nodo;           // empieza en nenio
+
+    konstruilo(valoro: entjero, sekva: Nodo) {
+        mem.valoro = valoro;
+        mem.sekva = sekva;
+    }
+}
+
+estu listo = nova Nodo(1, nova Nodo(2, nova Nodo(3, nenio)));
+estu n = listo;
+estu sumo = 0;
+dum n != nenio {
+    sumo = sumo + n.valoro;
+    n = n.sekva;
+}
+presu "sumo = " + sumo;
+
+presu "--- 4. Konto ---";
+klaso Konto {
+    posedanto: teksto;
+    saldo: entjero = 0;
+
+    konstruilo(posedanto: teksto) {
+        mem.posedanto = posedanto;
+    }
+
+    funkcio deponi(kvanto: entjero) {
+        mem.saldo = mem.saldo + kvanto;
+    }
+
+    funkcio elpreni(kvanto: entjero): bulea {
+        se kvanto > mem.saldo {
+            redonu malvera;
+        }
+        mem.saldo = mem.saldo - kvanto;
+        redonu vera;
+    }
+}
+
+estu k = nova Konto("Diego");
+k.deponi(100);
+presu k.elpreni(30);
+presu k.elpreni(500);
+presu k;
+
+// --- 5. Errores: sacá el "//" de UNA línea por vez para ver el mensaje ---
+//estu x: Formo = 5;
+//nova Cirklo(1).koloro = "ruĝa";
+//estu nenia: Kvadrato = nenio;  presu nenia.areo();
+estu f = nova Formo();

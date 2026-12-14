@@ -1,0 +1,92 @@
+#!/usr/bin/env gdm
+// klasoj.gdm — Clases, objetos, herencia e interfaces.
+
+// ---------- Interfaces: qué métodos promete tener una clase ----------
+
+interfaco Parolanto {
+    funkcio paroli(): teksto;
+}
+
+interfaco Manĝanto {
+    funkcio manĝi(kvanto: entjero);
+}
+
+// ---------- Clase base ----------
+
+klaso Besto realigas Manĝanto {
+    nomo: teksto;
+    aĝo: entjero = 0;          // valor inicial
+    satiĝo: entjero;           // sin valor inicial: empieza en 0
+
+    konstruilo(nomo: teksto, aĝo: entjero) {
+        mem.nomo = nomo;
+        mem.aĝo = aĝo;
+    }
+
+    funkcio manĝi(kvanto: entjero) {
+        mem.satiĝo = mem.satiĝo + kvanto;
+    }
+
+    funkcio priskribi(): teksto {
+        redonu mem.nomo + " (" + mem.aĝo + " jaroj, satiĝo " + mem.satiĝo + ")";
+    }
+}
+
+// ---------- Herencia: Hundo y Kato extienden Besto ----------
+
+klaso Hundo etendas Besto realigas Parolanto {
+    funkcio paroli(): teksto {
+        redonu "Hup hup!";
+    }
+}
+
+klaso Kato etendas Besto realigas Parolanto {
+    dormema: bulea = vera;
+
+    konstruilo(nomo: teksto) {
+        patro(nomo, 3);           // constructor del padre
+    }
+
+    funkcio paroli(): teksto {
+        se mem.dormema {
+            redonu "Mjaŭ... zzz";
+        }
+        redonu "Mjaŭ!";
+    }
+
+    // Redefine el método del padre y lo reutiliza con patro.
+    funkcio priskribi(): teksto {
+        redonu "Kato " + patro.priskribi();
+    }
+}
+
+// ---------- Uso ----------
+
+estu rex = nova Hundo("Rex", 5);
+estu mici = nova Kato("Mici");
+
+rex.manĝi(2);
+rex.manĝi(3);
+
+presu rex.priskribi();
+presu mici.priskribi();
+
+// Una función que acepta CUALQUIER Parolanto: no le importa la clase.
+funkcio aŭskulti(p: Parolanto) {
+    presu "  → " + p.paroli();
+}
+
+presu "Ili parolas:";
+aŭskulti(rex);
+aŭskulti(mici);
+
+mici.dormema = malvera;
+aŭskulti(mici);
+
+// Los objetos son referencias: `ankaŭ_rex` y `rex` son el MISMO perro.
+estu ankaŭ_rex = rex;
+ankaŭ_rex.nomo = "Rex la Granda";
+presu rex.nomo;
+presu rex == ankaŭ_rex;
+
+presu rex;

@@ -30,7 +30,7 @@
 //   komparo  → termo   ( ("<" | "<=" | ">" | ">=") termo )*
 //   termo    → faktoro ( ("+" | "-") faktoro )*
 //   faktoro  → unara   ( ("*" | "/" | "%") unara )*
-//   unara    → ("ne" | "!" | "-") unara | primara
+//   unara    → ("ne" | "!" | "-") unara | postfiksa
 //   primara  → número | texto | vera | malvera | nenio
 //            | nombre | nombre "(" argumentoj? ")"
 //            | "(" esprimo ")"
@@ -50,7 +50,21 @@
 //   funkcio  → "funkcio" NOMO "(" (NOMO ":" TIPO ("," NOMO ":" TIPO)*)? ")" (":" TIPO)? bloko
 //   redonu   → "redonu" esprimo? ";"           (solo dentro de una funkcio)
 //   bloko    → "{" ordono* "}"
-//   TIPO     → entjero | reelo | teksto | bulea
+//   TIPO     → entjero | reelo | teksto | bulea | NOMO (de klaso aŭ interfaco)
+//
+// ---------- Clases e interfaces (solo en el nivel principal, no dentro de bloques) ----------
+//
+//   klaso     → "klaso" NOMO ("etendas" NOMO)? ("realigas" NOMO ("," NOMO)*)? "{" membro* "}"
+//   membro    → NOMO ":" TIPO ("=" esprimo)? ";"                      (kampo)
+//             | "konstruilo" "(" parametroj ")" bloko
+//             | "funkcio" NOMO "(" parametroj ")" (":" TIPO)? bloko   (metodo)
+//   interfaco → "interfaco" NOMO "{" ("funkcio" NOMO "(" parametroj ")" (":" TIPO)? ";")* "}"
+//
+//   En expresiones:
+//   postfiksa → primara ("." NOMO ("(" argumentoj? ")")?)*      objekto.kampo, objekto.metodo()
+//   primara  += "nova" NOMO "(" argumentoj? ")" | "mem"
+//             | "patro" "(" argumentoj? ")" | "patro" "." NOMO "(" argumentoj? ")"
+//   asigno   += esprimo "." NOMO "=" esprimo ";"
 
 use crate::ast::*;
 use crate::eraro::Eraro;
@@ -71,6 +85,19 @@ pub struct Sintaksanalizilo {
     /// Si es 0, `redonu` está fuera de una función y es un error.
     /// "funkcia profundo" = "profundidad de funciones".
     funkcia_profundo: usize,
+    /// Cuántas clases abiertas hay alrededor: `mem` y `patro` solo valen adentro.
+    klasa_profundo: usize,
+    /// Si estamos dentro de un `konstruilo`: solo ahí vale `patro(...)`.
+    en_konstruilo: bool,
+    /// Cuántos bloques `{ }` abiertos hay: `klaso` e `interfaco` solo valen afuera.
+    bloka_profundo: usize,
+}
+
+/// Lo que puede aparecer dentro de una clase.
+enum Membro {
+    Kampo(Kampo),
+    Metodo(Metodo),
+    Konstruilo(Metodo),
 }
 
 impl Sintaksanalizilo {
@@ -84,7 +111,15 @@ impl Sintaksanalizilo {
             let linio = tokenoj.last().map_or(1, |t| t.linio);
             tokenoj.push(Token { tipo: TokenTipo::Fino, teksto: String::new(), linio });
         }
-        Self { tokenoj, nuna: 0, eraroj: Vec::new(), funkcia_profundo: 0 }
+        Self {
+            tokenoj,
+            nuna: 0,
+            eraroj: Vec::new(),
+            funkcia_profundo: 0,
+            klasa_profundo: 0,
+            en_konstruilo: false,
+            bloka_profundo: 0,
+        }
     }
 
     /// Analiza un programa completo: una lista de instrucciones hasta `Fino`.
@@ -146,6 +181,9 @@ impl Sintaksanalizilo {
                 | TokenTipo::Dum
                 | TokenTipo::Presu
                 | TokenTipo::Redonu
+                | TokenTipo::Klaso
+                | TokenTipo::Interfaco
+                | TokenTipo::Konstruilo
                 | TokenTipo::DekstraVinkto => return,
                 TokenTipo::MaldekstraVinkto => {
                     self.transsalti_blokon();
@@ -187,6 +225,8 @@ impl Sintaksanalizilo {
             TokenTipo::Dum => self.dum(),
             TokenTipo::Presu => self.presu(),
             TokenTipo::Redonu => self.redonu(),
+            TokenTipo::Klaso => self.klaso(),
+            TokenTipo::Interfaco => self.interfaco(),
             _ => self.asigno_aŭ_esprimo(),
         }
     }
@@ -244,9 +284,33 @@ impl Sintaksanalizilo {
     /// si no se escribe, la función puede devolver cualquier cosa (o nada).
     fn funkcio(&mut self) -> Result<Ordono, Eraro> {
         let linio = self.antaŭeniri().linio; // "funkcio"
-        let nomo = self.nomo("Atendis nomon de funkcio post 'funkcio'")?;
-        self.konsumi(TokenTipo::MaldekstraKrampo, &format!("Mankas '(' post 'funkcio {nomo}'"))?;
+        let Metodo { nomo, parametroj, korpo, redonas, .. } = self.metodo(linio)?;
+        Ok(Ordono::Funkcio { nomo, parametroj, korpo, redonas, linio })
+    }
 
+    /// Lo que sigue a la palabra `funkcio`: nombre, parámetros, tipo de retorno y cuerpo.
+    /// Se usa igual para funciones sueltas y para métodos de una clase.
+    fn metodo(&mut self, linio: usize) -> Result<Metodo, Eraro> {
+        let (nomo, parametroj, redonas) = self.kapo()?;
+        // Mientras se lee el cuerpo, `redonu` está permitido.
+        self.funkcia_profundo += 1;
+        let korpo = self.bloko();
+        self.funkcia_profundo -= 1;
+        Ok(Metodo { nomo, parametroj, korpo: korpo?, redonas, linio })
+    }
+
+    /// Cabecera de una función: `nomo(parametroj): tipo`. "kapo" significa "cabeza".
+    fn kapo(&mut self) -> Result<(String, Vec<Parametro>, Option<Tipo>), Eraro> {
+        let nomo = self.nomo("Atendis nomon de funkcio post 'funkcio'")?;
+        let parametroj = self.parametroj(&format!("funkcio {nomo}"))?;
+        let redonas = if self.kongruas(TokenTipo::Dupunkto) { Some(self.tipo()?) } else { None };
+        Ok((nomo, parametroj, redonas))
+    }
+
+    /// `(a: entjero, b: teksto)`, incluyendo los paréntesis.
+    /// `post` es lo que va antes, para el mensaje de error si falta el '('.
+    fn parametroj(&mut self, post: &str) -> Result<Vec<Parametro>, Eraro> {
+        self.konsumi(TokenTipo::MaldekstraKrampo, &format!("Mankas '(' post '{post}'"))?;
         let mut parametroj = Vec::new();
         if !self.kongruas(TokenTipo::DekstraKrampo) {
             loop {
@@ -264,15 +328,144 @@ impl Sintaksanalizilo {
             }
             self.konsumi(TokenTipo::DekstraKrampo, "Mankas ')' post la parametroj")?;
         }
+        Ok(parametroj)
+    }
 
-        let redonas = if self.kongruas(TokenTipo::Dupunkto) { Some(self.tipo()?) } else { None };
+    // ---------- Clases e interfaces ----------
 
-        // Mientras se lee el cuerpo, `redonu` está permitido.
-        self.funkcia_profundo += 1;
-        let korpo = self.bloko();
-        self.funkcia_profundo -= 1;
+    /// `klaso Nomo etendas Patro realigas I1, I2 { membroj }`
+    fn klaso(&mut self) -> Result<Ordono, Eraro> {
+        let linio = self.antaŭeniri().linio; // "klaso"
+        if self.bloka_profundo > 0 {
+            return Err(Eraro { linio, mesaĝo: "'klaso' nur eblas ekster ĉiuj blokoj".into() });
+        }
+        let nomo = self.nomo("Atendis nomon de klaso post 'klaso'")?;
+        let patro = if self.kongruas(TokenTipo::Etendas) {
+            Some(self.nomo("Atendis nomon de klaso post 'etendas'")?)
+        } else {
+            None
+        };
+        let mut interfacoj = Vec::new();
+        if self.kongruas(TokenTipo::Realigas) {
+            loop {
+                interfacoj.push(self.nomo("Atendis nomon de interfaco post 'realigas'")?);
+                if !self.kongruas(TokenTipo::Komo) {
+                    break;
+                }
+            }
+        }
+        self.konsumi(TokenTipo::MaldekstraVinkto, &format!("Mankas '{{' por komenci la klason '{nomo}'"))?;
 
-        Ok(Ordono::Funkcio { nomo, parametroj, korpo: korpo?, redonas, linio })
+        let mut kampoj = Vec::new();
+        let mut konstruilo = None;
+        let mut metodoj = Vec::new();
+
+        self.klasa_profundo += 1;
+        while self.rigardi().tipo != TokenTipo::DekstraVinkto && !self.ĉe_fino() {
+            let komenco = self.nuna;
+            match self.membro() {
+                Ok(Membro::Kampo(k)) => kampoj.push(k),
+                Ok(Membro::Metodo(m)) => metodoj.push(m),
+                Ok(Membro::Konstruilo(k)) => {
+                    if konstruilo.is_some() {
+                        self.eraroj.push(Eraro {
+                            linio: k.linio,
+                            mesaĝo: format!("La klaso '{nomo}' jam havas konstruilon; nur unu eblas"),
+                        });
+                    }
+                    konstruilo = Some(k);
+                }
+                // Error en un miembro: se anota y se sigue con el siguiente.
+                Err(e) => self.rekuperi(e, komenco),
+            }
+        }
+        self.klasa_profundo -= 1;
+        self.konsumi(TokenTipo::DekstraVinkto, &format!("Mankas '}}' por fermi la klason '{nomo}'"))?;
+
+        Ok(Ordono::Klaso(KlasoDifino { nomo, patro, interfacoj, kampoj, konstruilo, metodoj, linio }))
+    }
+
+    /// Un miembro de clase: campo, constructor o método.
+    fn membro(&mut self) -> Result<Membro, Eraro> {
+        match self.rigardi().tipo.clone() {
+            TokenTipo::Funkcio => {
+                let linio = self.antaŭeniri().linio;
+                Ok(Membro::Metodo(self.metodo(linio)?))
+            }
+            TokenTipo::Konstruilo => {
+                let linio = self.antaŭeniri().linio;
+                let parametroj = self.parametroj("konstruilo")?;
+                self.funkcia_profundo += 1;
+                self.en_konstruilo = true;
+                let korpo = self.bloko();
+                self.en_konstruilo = false;
+                self.funkcia_profundo -= 1;
+                Ok(Membro::Konstruilo(Metodo {
+                    nomo: "konstruilo".into(),
+                    parametroj,
+                    korpo: korpo?,
+                    redonas: None,
+                    linio,
+                }))
+            }
+            TokenTipo::Identigilo(nomo) => {
+                let linio = self.antaŭeniri().linio;
+                self.konsumi(
+                    TokenTipo::Dupunkto,
+                    &format!("Mankas ':' kaj tipo post kampo '{nomo}' (ekz. '{nomo}: teksto;')"),
+                )?;
+                let tipo = self.tipo()?;
+                let komenca = if self.kongruas(TokenTipo::Egala) { Some(self.esprimo()?) } else { None };
+                self.punktokomo()?;
+                Ok(Membro::Kampo(Kampo { nomo, tipo, komenca, linio }))
+            }
+            _ => {
+                let t = self.rigardi();
+                Err(Eraro {
+                    linio: t.linio,
+                    mesaĝo: format!(
+                        "En klaso atendis kampon, 'konstruilo' aŭ 'funkcio', sed trovis '{}'",
+                        t.teksto
+                    ),
+                })
+            }
+        }
+    }
+
+    /// `interfaco Nomo { funkcio metodo(a: entjero): teksto; ... }`
+    /// Los métodos de una interfaz no tienen cuerpo: terminan en `;`.
+    fn interfaco(&mut self) -> Result<Ordono, Eraro> {
+        let linio = self.antaŭeniri().linio; // "interfaco"
+        if self.bloka_profundo > 0 {
+            return Err(Eraro { linio, mesaĝo: "'interfaco' nur eblas ekster ĉiuj blokoj".into() });
+        }
+        let nomo = self.nomo("Atendis nomon de interfaco post 'interfaco'")?;
+        self.konsumi(TokenTipo::MaldekstraVinkto, &format!("Mankas '{{' por komenci la interfacon '{nomo}'"))?;
+        let mut metodoj = Vec::new();
+        while self.rigardi().tipo != TokenTipo::DekstraVinkto && !self.ĉe_fino() {
+            let komenco = self.nuna;
+            match self.subskribo() {
+                Ok(s) => metodoj.push(s),
+                Err(e) => self.rekuperi(e, komenco),
+            }
+        }
+        self.konsumi(TokenTipo::DekstraVinkto, &format!("Mankas '}}' por fermi la interfacon '{nomo}'"))?;
+        Ok(Ordono::Interfaco(InterfacoDifino { nomo, metodoj, linio }))
+    }
+
+    /// `funkcio nomo(parametroj): tipo;` (sin cuerpo).
+    fn subskribo(&mut self) -> Result<Subskribo, Eraro> {
+        let linio = self.konsumi(TokenTipo::Funkcio, "En interfaco atendis 'funkcio'")?.linio;
+        let (nomo, parametroj, redonas) = self.kapo()?;
+        if self.rigardi().tipo == TokenTipo::MaldekstraVinkto {
+            return Err(Eraro {
+                linio: self.rigardi().linio,
+                // "Metodoj de interfaco ne havas korpon" = "Los métodos de una interfaz no tienen cuerpo"
+                mesaĝo: format!("Metodoj de interfaco ne havas korpon; finu '{nomo}' per ';'"),
+            });
+        }
+        self.punktokomo()?;
+        Ok(Subskribo { nomo, parametroj, redonas, linio })
     }
 
     /// `redonu;` o `redonu esprimo;`
@@ -298,16 +491,19 @@ impl Sintaksanalizilo {
         let linio = self.rigardi().linio;
         let esprimo = self.esprimo()?;
         if self.kongruas(TokenTipo::Egala) {
-            let Esprimo::Variablo { nomo, .. } = esprimo else {
-                return Err(Eraro {
-                    linio,
-                    // "Oni povas valorizi nur variablon" = "Solo se puede asignar a una variable"
-                    mesaĝo: "Oni povas valorizi nur variablon (maldekstre de '=')".into(),
-                });
-            };
             let valoro = self.esprimo()?;
             self.punktokomo()?;
-            return Ok(Ordono::Asigno { nomo, esprimo: valoro, linio });
+            return match esprimo {
+                Esprimo::Variablo { nomo, .. } => Ok(Ordono::Asigno { nomo, esprimo: valoro, linio }),
+                Esprimo::Atingo { objekto, kampo, .. } => {
+                    Ok(Ordono::KampoAsigno { objekto: *objekto, kampo, esprimo: valoro, linio })
+                }
+                _ => Err(Eraro {
+                    linio,
+                    // "Oni povas valorizi nur variablon aŭ kampon" = "Solo se puede asignar a una variable o campo"
+                    mesaĝo: "Oni povas valorizi nur variablon aŭ kampon (maldekstre de '=')".into(),
+                }),
+            };
         }
         self.punktokomo()?;
         Ok(Ordono::EsprimoOrdono { esprimo, linio })
@@ -322,6 +518,7 @@ impl Sintaksanalizilo {
     /// "bloko" significa "bloque".
     fn bloko(&mut self) -> Result<Vec<Ordono>, Eraro> {
         self.konsumi(TokenTipo::MaldekstraVinkto, "Mankas '{' por komenci blokon")?;
+        self.bloka_profundo += 1;
         let mut ordonoj = Vec::new();
         while self.rigardi().tipo != TokenTipo::DekstraVinkto && !self.ĉe_fino() {
             let komenco = self.nuna;
@@ -330,6 +527,7 @@ impl Sintaksanalizilo {
                 Err(e) => self.rekuperi(e, komenco),
             }
         }
+        self.bloka_profundo -= 1;
         self.konsumi(TokenTipo::DekstraVinkto, "Mankas '}' por fermi la blokon")?;
         Ok(ordonoj)
     }
@@ -354,15 +552,11 @@ impl Sintaksanalizilo {
         }
     }
 
-    /// Lee un nombre de tipo: entjero, reelo, teksto o bulea.
+    /// Lee un nombre de tipo: entjero, reelo, teksto, bulea, o el nombre
+    /// de una clase o interfaz. Que esa clase exista lo verifica el intérprete.
     fn tipo(&mut self) -> Result<Tipo, Eraro> {
-        let linio = self.rigardi().linio;
-        let nomo = self.nomo("Atendis tipon (entjero, reelo, teksto aŭ bulea)")?;
-        Tipo::el_nomo(&nomo).ok_or(Eraro {
-            linio,
-            // "Nekonata tipo" = "Tipo desconocido"
-            mesaĝo: format!("Nekonata tipo '{nomo}'. Uzu entjero, reelo, teksto aŭ bulea"),
-        })
+        let nomo = self.nomo("Atendis tipon (entjero, reelo, teksto, bulea aŭ nomo de klaso)")?;
+        Ok(Tipo::el_nomo_aŭ_objekto(nomo))
     }
 
     /// Analiza la entrada completa como UNA sola expresión.
@@ -544,11 +738,28 @@ impl Sintaksanalizilo {
         let op = match self.rigardi().tipo {
             TokenTipo::Ne => Operatoro::Ne,
             TokenTipo::Minus => Operatoro::Negativo,
-            _ => return self.primara(),
+            _ => return self.postfiksa(),
         };
         let linio = self.antaŭeniri().linio; // consume el operador
         let dekstra = self.unara()?;
         Ok(Esprimo::Unara { op, dekstra: Box::new(dekstra), linio })
+    }
+
+    /// Una primaria seguida de cualquier cantidad de `.kampo` o `.metodo(...)`.
+    /// Así `a.b.c()` se lee como "de a, el campo b, y de eso, llamar a c".
+    fn postfiksa(&mut self) -> Result<Esprimo, Eraro> {
+        let mut esprimo = self.primara()?;
+        while self.rigardi().tipo == TokenTipo::Punkto {
+            let linio = self.antaŭeniri().linio; // "."
+            let nomo = self.nomo("Atendis nomon de kampo aŭ metodo post '.'")?;
+            esprimo = if self.kongruas(TokenTipo::MaldekstraKrampo) {
+                let argumentoj = self.argumentoj()?;
+                Esprimo::MetodoAlvoko { objekto: Box::new(esprimo), metodo: nomo, argumentoj, linio }
+            } else {
+                Esprimo::Atingo { objekto: Box::new(esprimo), kampo: nomo, linio }
+            };
+        }
+        Ok(esprimo)
     }
 
     /// Expresión primaria: literales, variables, llamadas y paréntesis.
@@ -573,6 +784,45 @@ impl Sintaksanalizilo {
                 } else {
                     Ok(Esprimo::Variablo { nomo, linio })
                 }
+            }
+
+            // nova Klaso(argumentoj)
+            TokenTipo::Nova => {
+                let klaso = self.nomo("Atendis nomon de klaso post 'nova'")?;
+                self.konsumi(TokenTipo::MaldekstraKrampo, &format!("Mankas '(' post 'nova {klaso}'"))?;
+                let argumentoj = self.argumentoj()?;
+                Ok(Esprimo::Nova { klaso, argumentoj, linio })
+            }
+
+            TokenTipo::Mem => {
+                if self.klasa_profundo == 0 {
+                    return Err(Eraro { linio, mesaĝo: "'mem' nur eblas ene de klaso".into() });
+                }
+                Ok(Esprimo::Mem { linio })
+            }
+
+            // patro(...) o patro.metodo(...)
+            TokenTipo::Patro => {
+                if self.klasa_profundo == 0 {
+                    return Err(Eraro { linio, mesaĝo: "'patro' nur eblas ene de klaso".into() });
+                }
+                if self.kongruas(TokenTipo::MaldekstraKrampo) {
+                    if !self.en_konstruilo {
+                        return Err(Eraro {
+                            linio,
+                            mesaĝo: "'patro(...)' nur eblas ene de konstruilo; por metodo uzu 'patro.metodo(...)'".into(),
+                        });
+                    }
+                    let argumentoj = self.argumentoj()?;
+                    return Ok(Esprimo::PatraAlvoko { metodo: None, argumentoj, linio });
+                }
+                if self.kongruas(TokenTipo::Punkto) {
+                    let metodo = self.nomo("Atendis nomon de metodo post 'patro.'")?;
+                    self.konsumi(TokenTipo::MaldekstraKrampo, &format!("Mankas '(' post 'patro.{metodo}'"))?;
+                    let argumentoj = self.argumentoj()?;
+                    return Ok(Esprimo::PatraAlvoko { metodo: Some(metodo), argumentoj, linio });
+                }
+                Err(Eraro { linio, mesaĝo: "Post 'patro' atendis '(...)' aŭ '.metodo(...)'".into() })
             }
 
             // Paréntesis: "(" esprimo ")". No crean un nodo propio en el AST;
@@ -667,6 +917,23 @@ mod testoj {
                     _ => "?",
                 };
                 format!("({} {s} {})", presi(maldekstra), presi(dekstra))
+            }
+            Esprimo::Atingo { objekto, kampo, .. } => format!("{}.{kampo}", presi(objekto)),
+            Esprimo::MetodoAlvoko { objekto, metodo, argumentoj, .. } => {
+                let a: Vec<String> = argumentoj.iter().map(presi).collect();
+                format!("{}.{metodo}({})", presi(objekto), a.join(", "))
+            }
+            Esprimo::Nova { klaso, argumentoj, .. } => {
+                let a: Vec<String> = argumentoj.iter().map(presi).collect();
+                format!("nova {klaso}({})", a.join(", "))
+            }
+            Esprimo::Mem { .. } => "mem".into(),
+            Esprimo::PatraAlvoko { metodo, argumentoj, .. } => {
+                let a: Vec<String> = argumentoj.iter().map(presi).collect();
+                match metodo {
+                    Some(m) => format!("patro.{m}({})", a.join(", ")),
+                    None => format!("patro({})", a.join(", ")),
+                }
             }
         }
     }
@@ -880,12 +1147,12 @@ mod testoj {
         assert_eq!(e[0].mesaĝo, "Mankas ';' ĉe la fino de la ordono, sed trovis 'presu'");
     }
 
+    /// Un nombre de tipo desconocido se toma como clase; el parser lo acepta
+    /// y el intérprete verifica después que esa clase exista.
     #[test]
-    fn nekonata_tipo() {
-        assert_eq!(
-            eraroj("estu a: nombro = 1;")[0].mesaĝo,
-            "Nekonata tipo 'nombro'. Uzu entjero, reelo, teksto aŭ bulea"
-        );
+    fn tipo_de_klaso() {
+        let p = programo("estu b: Besto = nenio;");
+        assert!(matches!(&p[0], Ordono::Estu { tipo: Some(Tipo::Objekto(n)), .. } if n == "Besto"));
     }
 
     #[test]
@@ -900,7 +1167,7 @@ mod testoj {
     fn valorizi_al_ne_variablo() {
         assert_eq!(
             eraroj("1 + 2 = 3;")[0].mesaĝo,
-            "Oni povas valorizi nur variablon (maldekstre de '=')"
+            "Oni povas valorizi nur variablon aŭ kampon (maldekstre de '=')"
         );
     }
 
@@ -942,6 +1209,76 @@ mod testoj {
             eraroj("se vera { presu 1;")[0].mesaĝo,
             "Mankas '}' por fermi la blokon, sed trovis la fino"
         );
+    }
+
+    // ---------- Clases ----------
+
+    #[test]
+    fn punkta_atingo_kaj_metodoj() {
+        assert_eq!(montri("a.b"), "a.b");
+        assert_eq!(montri("a.b.c(1, 2).d"), "a.b.c(1, 2).d");
+        assert_eq!(montri("nova Hundo(\"Rex\").paroli()"), "nova Hundo(\"Rex\").paroli()");
+        assert_eq!(montri("-a.b * 2"), "((-a.b) * 2)");
+    }
+
+    #[test]
+    fn klaso_kompleta() {
+        let p = programo(
+            "klaso Hundo etendas Besto realigas Parolanto, Ludanto {\n\
+               nomo: teksto;\n\
+               aĝo: entjero = 1;\n\
+               konstruilo(nomo: teksto) { patro(nomo); mem.nomo = nomo; }\n\
+               funkcio paroli(): teksto { redonu patro.paroli() + \"!\"; }\n\
+             }",
+        );
+        let Ordono::Klaso(k) = &p[0] else { panic!("atendis klason") };
+        assert_eq!(k.nomo, "Hundo");
+        assert_eq!(k.patro.as_deref(), Some("Besto"));
+        assert_eq!(k.interfacoj, vec!["Parolanto", "Ludanto"]);
+        assert_eq!(k.kampoj.len(), 2);
+        assert!(k.kampoj[1].komenca.is_some());
+        assert!(k.konstruilo.is_some());
+        assert_eq!(k.metodoj[0].nomo, "paroli");
+        // `mem.nomo = nomo;` dentro del constructor es una KampoAsigno
+        assert!(matches!(&k.konstruilo.as_ref().unwrap().korpo[1], Ordono::KampoAsigno { kampo, .. } if kampo == "nomo"));
+    }
+
+    #[test]
+    fn interfaco() {
+        let p = programo("interfaco Parolanto { funkcio paroli(): teksto; funkcio aŭdi(t: teksto); }");
+        let Ordono::Interfaco(i) = &p[0] else { panic!() };
+        assert_eq!(i.metodoj.len(), 2);
+        assert_eq!(i.metodoj[1].parametroj[0].tipo, Tipo::Teksto);
+    }
+
+    #[test]
+    fn klasaj_eraroj() {
+        assert_eq!(eraroj("presu mem;")[0].mesaĝo, "'mem' nur eblas ene de klaso");
+        assert_eq!(eraroj("presu patro.x();")[0].mesaĝo, "'patro' nur eblas ene de klaso");
+        assert_eq!(
+            eraroj("klaso A { funkcio f() { patro(); } }")[0].mesaĝo,
+            "'patro(...)' nur eblas ene de konstruilo; por metodo uzu 'patro.metodo(...)'"
+        );
+        assert_eq!(eraroj("se vera { klaso A { } }")[0].mesaĝo, "'klaso' nur eblas ekster ĉiuj blokoj");
+        assert_eq!(
+            eraroj("interfaco I { funkcio f() { } }")[0].mesaĝo,
+            "Metodoj de interfaco ne havas korpon; finu 'f' per ';'"
+        );
+        assert_eq!(
+            eraroj("klaso A { konstruilo() { } konstruilo() { } }")[0].mesaĝo,
+            "La klaso 'A' jam havas konstruilon; nur unu eblas"
+        );
+        assert_eq!(
+            eraroj("klaso A { nomo; }")[0].mesaĝo,
+            "Mankas ':' kaj tipo post kampo 'nomo' (ekz. 'nomo: teksto;'), sed trovis ';'"
+        );
+    }
+
+    /// Un error en un miembro no rompe el resto de la clase.
+    #[test]
+    fn eraro_en_klaso_ne_kaskadas() {
+        let e = eraroj("klaso A {\n nomo;\n funkcio f() { }\n}\nestu = 1;");
+        assert_eq!(e.iter().map(|e| e.linio).collect::<Vec<_>>(), vec![2, 5]);
     }
 
     /// Si falta algo al final, el error apunta a la última línea con código,

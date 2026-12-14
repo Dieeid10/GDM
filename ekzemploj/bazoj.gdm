@@ -1,0 +1,28 @@
+// bazoj.gdm — Lo básico: variables, tipos, condicionales y ciclos.
+
+estu nomo = "Diego";
+estu aĝo: entjero = 30;
+estu alteco: reelo = 1.75;
+
+presu "Saluton, " + nomo + "!";
+presu "Aĝo: " + aĝo + ", alteco: " + alteco;
+
+// se / alie se / alie
+se aĝo >= 18 {
+    presu "Vi estas plenaĝa.";
+} alie se aĝo > 12 {
+    presu "Vi estas adoleskanto.";
+} alie {
+    presu "Vi estas infano.";
+}
+
+// dum: contar de 1 a 5
+estu i = 1;
+dum i <= 5 {
+    presu "i = " + i;
+    i = i + 1;
+}
+
+// sistema x: "cxu" es lo mismo que "ĉu"
+estu cxu_vera = aĝo > 18 kaj ne (nomo == "");
+presu ĉu_vera;

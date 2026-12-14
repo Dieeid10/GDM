@@ -54,6 +54,16 @@ pub enum TokenTipo {
     Ne,      // not
     Presu,   // print               (presi = imprimir)
 
+    // --- Clases e interfaces ---
+    Klaso,      // class
+    Interfaco,  // interface
+    Etendas,    // extends             (etendi = extender)
+    Realigas,   // implements          (realigi = realizar, implementar)
+    Mem,        // this / self         (mem = uno mismo)
+    Nova,       // new                 (nova = nuevo)
+    Konstruilo, // constructor         (konstrui = construir; -ilo = herramienta)
+    Patro,      // super               (patro = padre)
+
     Fino, // fin del archivo
 }
 
@@ -88,6 +98,14 @@ pub fn ŝlosilvorto(vorto: &str) -> Option<TokenTipo> {
         "aŭ" => TokenTipo::Au,
         "ne" => TokenTipo::Ne,
         "presu" => TokenTipo::Presu,
+        "klaso" => TokenTipo::Klaso,
+        "interfaco" => TokenTipo::Interfaco,
+        "etendas" => TokenTipo::Etendas,
+        "realigas" => TokenTipo::Realigas,
+        "mem" => TokenTipo::Mem,
+        "nova" => TokenTipo::Nova,
+        "konstruilo" => TokenTipo::Konstruilo,
+        "patro" => TokenTipo::Patro,
         _ => return None,
     };
     Some(tipo)

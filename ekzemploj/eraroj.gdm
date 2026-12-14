@@ -1,0 +1,9 @@
+// eraroj.gdm — Muestra cómo gdm informa VARIOS errores de sintaxis a la vez.
+// Ejecutalo para ver los mensajes; ninguna línea llega a ejecutarse.
+
+estu = 5;
+presu "ĉi tio estas bona";
+presu (1 + 2;
+funkcio f(x) { redonu x; }
+redonu 3;
+presu mem.nomo;

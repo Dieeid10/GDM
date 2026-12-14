@@ -1,0 +1,141 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "gdm",
+  "scopeName": "source.gdm",
+  "comment": "Gramática de resaltado para gdm. Los límites de palabra usan \\p{L} para que funcionen con ĉ ĝ ĥ ĵ ŝ ŭ.",
+  "patterns": [
+    { "include": "#shebang" },
+    { "include": "#komento" },
+    { "include": "#teksto" },
+    { "include": "#nombro" },
+    { "include": "#funkcia-difino" },
+    { "include": "#parametro-tipo" },
+    { "include": "#ŝlosilvortoj" },
+    { "include": "#alvoko" },
+    { "include": "#operatoroj" },
+    { "include": "#identigilo" }
+  ],
+  "repository": {
+    "shebang": {
+      "name": "comment.line.shebang.gdm",
+      "match": "\\A#!.*$"
+    },
+    "komento": {
+      "name": "comment.line.double-slash.gdm",
+      "match": "//.*$"
+    },
+    "teksto": {
+      "name": "string.quoted.double.gdm",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.gdm",
+          "match": "\\\\[ntr\"\\\\]"
+        },
+        {
+          "name": "invalid.illegal.escape.gdm",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "nombro": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])\\d+\\.\\d+(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "constant.numeric.integer.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])\\d+(?![\\p{L}\\p{N}_])"
+        }
+      ]
+    },
+    "funkcia-difino": {
+      "comment": "funkcio nomo(  → el nombre se pinta como definición de función",
+      "match": "(?<![\\p{L}\\p{N}_])(funkcio)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": { "name": "storage.type.function.gdm" },
+        "2": { "name": "entity.name.function.gdm" }
+      }
+    },
+    "parametro-tipo": {
+      "comment": "nomo: entjero  (parámetros, variables con tipo y tipo de retorno)",
+      "match": ":\\s*(entjero|reelo|teksto|bulea)(?![\\p{L}\\p{N}_])",
+      "captures": {
+        "1": { "name": "support.type.primitive.gdm" }
+      }
+    },
+    "ŝlosilvortoj": {
+      "patterns": [
+        {
+          "name": "keyword.control.conditional.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])(se|alie)(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "keyword.control.loop.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])(dum)(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "keyword.control.flow.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])(redonu)(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "storage.type.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])(estu|funkcio)(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "support.function.builtin.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])(presu)(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "constant.language.boolean.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])(vera|malvera)(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "constant.language.null.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])(nenio)(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "keyword.operator.logical.gdm",
+          "match": "(?<![\\p{L}\\p{N}_])(kaj|aŭ|aux|ne)(?![\\p{L}\\p{N}_])"
+        }
+      ]
+    },
+    "alvoko": {
+      "comment": "nomo(  → llamada a función",
+      "match": "([\\p{L}_][\\p{L}\\p{N}_]*)\\s*(?=\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.call.gdm" }
+      }
+    },
+    "operatoroj": {
+      "patterns": [
+        {
+          "name": "keyword.operator.comparison.gdm",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.logical.gdm",
+          "match": "&&|\\|\\||!"
+        },
+        {
+          "name": "keyword.operator.assignment.gdm",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.arithmetic.gdm",
+          "match": "[+\\-*/%]"
+        },
+        {
+          "name": "punctuation.terminator.statement.gdm",
+          "match": ";"
+        }
+      ]
+    },
+    "identigilo": {
+      "name": "variable.other.gdm",
+      "match": "[\\p{L}_][\\p{L}\\p{N}_]*"
+    }
+  }
+}

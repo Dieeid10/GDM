@@ -6,23 +6,26 @@
 //   - Las variables viven en una pila de "medioj" (ámbitos): cada bloque
 //     `{ }` agrega uno al entrar y lo saca al salir. Así una variable creada
 //     dentro de un `se` desaparece al terminar el `se`.
-//   - Las funciones se guardan aparte, en `funkcioj`.
+//   - Las funciones, clases e interfaces se guardan aparte, por nombre.
+//   - Dentro de un método, `mem` indica el objeto actual y en qué clase está
+//     escrito el método (para resolver `patro`).
 //
 // Glosario breve:
 // - interpretilo = intérprete
 // - plenumi = ejecutar, cumplir
 // - taksi = evaluar, estimar
 // - medio/medioj = entorno/entornos (ámbitos de variables)
-// - difino = definición
-// - alvoko = llamada
+// - alvoko / voki = llamada / llamar
 // - redono = devolución (de redoni = devolver)
 // - eligo = salida (adonde se imprime)
 // - profundo = profundidad
-// - rultempa = en tiempo de ejecución
+// - kunteksto = contexto
+// - registri = registrar
 
 use crate::ast::*;
 use crate::eraro::Eraro;
-use crate::valoro::Valoro;
+use crate::valoro::{Klaso, Objekto, Valoro};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::rc::Rc;
@@ -34,13 +37,15 @@ struct Variablo {
     tipo: Option<Tipo>,
 }
 
-/// Una función definida por el usuario.
-/// Se guarda en un `Rc` para poder llamarla sin copiar todo su cuerpo.
-struct Difino {
-    nomo: String,
-    parametroj: Vec<Parametro>,
-    korpo: Vec<Ordono>,
-    redonas: Option<Tipo>,
+/// Qué es `mem` mientras corre un método.
+/// - `objekto`: el objeto sobre el que se llamó el método.
+/// - `klaso`: la clase donde está ESCRITO el método. No siempre es la clase
+///   del objeto: si `Hundo` hereda `priskribi()` de `Besto`, dentro de
+///   `priskribi` la clase es `Besto`, y `patro` se refiere al padre de `Besto`.
+#[derive(Clone)]
+struct MemKunteksto {
+    objekto: Rc<RefCell<Objekto>>,
+    klaso: Rc<Klaso>,
 }
 
 /// Motivos por los que se interrumpe la ejecución normal de instrucciones.
@@ -69,7 +74,13 @@ pub struct Interpretilo<W: Write> {
     /// Pila de ámbitos. `medioj[0]` es el global y nunca se saca.
     medioj: Vec<HashMap<String, Variablo>>,
     /// Funciones definidas, por nombre.
-    funkcioj: HashMap<String, Rc<Difino>>,
+    funkcioj: HashMap<String, Rc<Metodo>>,
+    /// Clases registradas, por nombre.
+    klasoj: HashMap<String, Rc<Klaso>>,
+    /// Interfaces registradas, por nombre.
+    interfacoj: HashMap<String, Rc<InterfacoDifino>>,
+    /// El objeto actual (`mem`) si estamos dentro de un método.
+    mem: Option<MemKunteksto>,
     /// Adonde imprime `presu`. En el programa real es la consola;
     /// en los tests es un `Vec<u8>` para poder revisar lo impreso.
     eligo: W,
@@ -86,6 +97,9 @@ impl<W: Write> Interpretilo<W> {
         Interpretilo {
             medioj: vec![HashMap::new()],
             funkcioj: HashMap::new(),
+            klasoj: HashMap::new(),
+            interfacoj: HashMap::new(),
+            mem: None,
             eligo,
             profundo: 0,
             maks_profundo: 10_000,
@@ -99,10 +113,16 @@ impl<W: Write> Interpretilo<W> {
 
     /// Ejecuta un programa completo.
     ///
-    /// Antes de ejecutar, registra todas las funciones del nivel superior.
-    /// Así se puede llamar a una función que está definida más abajo en el archivo.
+    /// Antes de ejecutar la primera línea:
+    /// 1. Registra interfaces, clases y funciones. Así se pueden usar aunque
+    ///    estén definidas más abajo en el archivo.
+    /// 2. Verifica que existan todas las clases e interfaces usadas como tipo.
+    ///    Así un error de nombre aparece enseguida, no a mitad del programa.
     /// "ruli" significa "hacer correr, ejecutar".
     pub fn ruli(&mut self, ordonoj: &[Ordono]) -> Result<(), Eraro> {
+        self.registri_interfacojn(ordonoj)?;
+        self.registri_klasojn(ordonoj)?;
+
         let mut viditaj = HashSet::new();
         for o in ordonoj {
             if let Ordono::Funkcio { nomo, linio, .. } = o {
@@ -110,9 +130,11 @@ impl<W: Write> Interpretilo<W> {
                     // "jam difinita" = "ya definida"
                     return Err(eraro(*linio, format!("Funkcio '{nomo}' jam estas difinita")));
                 }
-                self.difini(o);
+                self.difini_funkcion(o);
             }
         }
+
+        self.kontroli_tipojn(ordonoj)?;
 
         for o in ordonoj {
             match self.plenumi(o) {
@@ -128,16 +150,236 @@ impl<W: Write> Interpretilo<W> {
     }
 
     /// Guarda (o reemplaza) la definición de una función.
-    fn difini(&mut self, o: &Ordono) {
-        if let Ordono::Funkcio { nomo, parametroj, korpo, redonas, .. } = o {
-            let difino = Difino {
+    fn difini_funkcion(&mut self, o: &Ordono) {
+        if let Ordono::Funkcio { nomo, parametroj, korpo, redonas, linio } = o {
+            let metodo = Metodo {
                 nomo: nomo.clone(),
                 parametroj: parametroj.clone(),
                 korpo: korpo.clone(),
-                redonas: *redonas,
+                redonas: redonas.clone(),
+                linio: *linio,
             };
-            self.funkcioj.insert(nomo.clone(), Rc::new(difino));
+            self.funkcioj.insert(nomo.clone(), Rc::new(metodo));
         }
+    }
+
+    // ---------- Registro de interfaces y clases ----------
+
+    fn registri_interfacojn(&mut self, ordonoj: &[Ordono]) -> Result<(), Eraro> {
+        let mut viditaj = HashSet::new();
+        for o in ordonoj {
+            let Ordono::Interfaco(i) = o else { continue };
+            if !viditaj.insert(i.nomo.as_str()) {
+                return Err(eraro(i.linio, format!("Interfaco '{}' jam estas difinita", i.nomo)));
+            }
+            let mut metodoj = HashSet::new();
+            for s in &i.metodoj {
+                if !metodoj.insert(s.nomo.as_str()) {
+                    return Err(eraro(s.linio, format!("La interfaco '{}' jam havas metodon '{}'", i.nomo, s.nomo)));
+                }
+            }
+            self.interfacoj.insert(i.nomo.clone(), Rc::new(i.clone()));
+        }
+        Ok(())
+    }
+
+    /// Registra las clases del programa.
+    ///
+    /// Una clase hija necesita que su padre ya esté registrado, pero el padre
+    /// puede estar escrito más abajo. Por eso se registra en rondas: en cada
+    /// ronda entran las clases cuyo padre ya existe. Si en una ronda no puede
+    /// entrar ninguna, hay herencia circular (A etendas B, B etendas A).
+    fn registri_klasojn(&mut self, ordonoj: &[Ordono]) -> Result<(), Eraro> {
+        let difinoj: Vec<&KlasoDifino> = ordonoj
+            .iter()
+            .filter_map(|o| if let Ordono::Klaso(k) = o { Some(k) } else { None })
+            .collect();
+
+        let mut viditaj = HashSet::new();
+        for k in &difinoj {
+            if !viditaj.insert(k.nomo.as_str()) {
+                return Err(eraro(k.linio, format!("Klaso '{}' jam estas difinita", k.nomo)));
+            }
+            if self.interfacoj.contains_key(&k.nomo) {
+                return Err(eraro(k.linio, format!("'{}' jam estas nomo de interfaco", k.nomo)));
+            }
+        }
+
+        let mut atendantaj = difinoj; // "atendantaj" = "las que esperan"
+        while !atendantaj.is_empty() {
+            let nomoj: HashSet<&str> = atendantaj.iter().map(|k| k.nomo.as_str()).collect();
+            let (pretaj, ne_pretaj): (Vec<&KlasoDifino>, Vec<&KlasoDifino>) = atendantaj
+                .into_iter()
+                .partition(|k| k.patro.as_deref().map_or(true, |p| !nomoj.contains(p)));
+            if pretaj.is_empty() {
+                let k = ne_pretaj[0];
+                return Err(eraro(
+                    k.linio,
+                    format!("Cikla heredado: la klaso '{}' heredas (nerekte) de si mem", k.nomo),
+                ));
+            }
+            for k in pretaj {
+                self.registri_klason(k)?;
+            }
+            atendantaj = ne_pretaj;
+        }
+        Ok(())
+    }
+
+    /// Registra una clase: resuelve su padre, controla sus miembros y
+    /// verifica que cumpla todas las interfaces que dice realizar.
+    fn registri_klason(&mut self, k: &KlasoDifino) -> Result<(), Eraro> {
+        let patro = match &k.patro {
+            None => None,
+            Some(p) => match self.klasoj.get(p) {
+                Some(pk) => Some(pk.clone()),
+                None if self.interfacoj.contains_key(p) => {
+                    return Err(eraro(
+                        k.linio,
+                        format!("'{p}' estas interfaco; por interfacoj uzu 'realigas', ne 'etendas'"),
+                    ))
+                }
+                None => return Err(eraro(k.linio, format!("Nekonata patra klaso '{p}'"))),
+            },
+        };
+
+        for i in &k.interfacoj {
+            if !self.interfacoj.contains_key(i) {
+                let mesaĝo = if self.klasoj.contains_key(i) {
+                    format!("'{i}' estas klaso; por klasoj uzu 'etendas', ne 'realigas'")
+                } else {
+                    format!("Nekonata interfaco '{i}'")
+                };
+                return Err(eraro(k.linio, mesaĝo));
+            }
+        }
+
+        // Nombres repetidos dentro de la clase, o campos que ya tiene el padre.
+        let mut nomoj = HashSet::new();
+        for kampo in &k.kampoj {
+            if !nomoj.insert(kampo.nomo.as_str()) {
+                return Err(eraro(kampo.linio, format!("La klaso '{}' jam havas membron '{}'", k.nomo, kampo.nomo)));
+            }
+            if let Some(p) = &patro {
+                if p.trovi_kampon(&kampo.nomo).is_some() {
+                    return Err(eraro(
+                        kampo.linio,
+                        format!("La kampo '{}' jam ekzistas en la patra klaso '{}'", kampo.nomo, p.nomo),
+                    ));
+                }
+            }
+        }
+        for m in &k.metodoj {
+            if !nomoj.insert(m.nomo.as_str()) {
+                return Err(eraro(m.linio, format!("La klaso '{}' jam havas membron '{}'", k.nomo, m.nomo)));
+            }
+        }
+
+        let klaso = Rc::new(Klaso {
+            nomo: k.nomo.clone(),
+            patro,
+            interfacoj: k.interfacoj.clone(),
+            kampoj: k.kampoj.clone(),
+            konstruilo: k.konstruilo.clone().map(Rc::new),
+            metodoj: k.metodoj.iter().map(|m| (m.nomo.clone(), Rc::new(m.clone()))).collect(),
+        });
+
+        // Cada interfaz: la clase (o un padre) tiene que tener cada método,
+        // con los mismos parámetros y el mismo tipo de retorno.
+        for i_nomo in &k.interfacoj {
+            let interfaco = self.interfacoj[i_nomo].clone();
+            for s in &interfaco.metodoj {
+                let atendita = subskribo_teksto(&s.nomo, &s.parametroj, s.redonas.as_ref());
+                match klaso.trovi_metodon(&s.nomo) {
+                    None => {
+                        return Err(eraro(
+                            k.linio,
+                            format!("La klaso '{}' realigas '{i_nomo}', sed mankas la metodo '{atendita}'", k.nomo),
+                        ))
+                    }
+                    Some((m, _)) => {
+                        let samaj_tipoj = m.parametroj.len() == s.parametroj.len()
+                            && m.parametroj.iter().zip(&s.parametroj).all(|(a, b)| a.tipo == b.tipo)
+                            && m.redonas == s.redonas;
+                        if !samaj_tipoj {
+                            let trovita = subskribo_teksto(&m.nomo, &m.parametroj, m.redonas.as_ref());
+                            return Err(eraro(
+                                m.linio,
+                                format!(
+                                    "La metodo '{}' de '{}' ne kongruas kun la interfaco '{i_nomo}': atendis '{atendita}', sed trovis '{trovita}'",
+                                    m.nomo, k.nomo
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        self.klasoj.insert(k.nomo.clone(), klaso);
+        Ok(())
+    }
+
+    // ---------- Verificación de tipos antes de ejecutar ----------
+
+    /// Recorre todo el programa y verifica que cada clase o interfaz usada
+    /// como tipo (en variables, parámetros, retornos y campos) exista.
+    fn kontroli_tipojn(&self, ordonoj: &[Ordono]) -> Result<(), Eraro> {
+        for o in ordonoj {
+            match o {
+                Ordono::Estu { tipo: Some(t), linio, .. } => self.tipo_ekzistas(t, *linio)?,
+                Ordono::Funkcio { parametroj, redonas, korpo, linio, .. } => {
+                    self.kontroli_kapon(parametroj, redonas.as_ref(), *linio)?;
+                    self.kontroli_tipojn(korpo)?;
+                }
+                Ordono::Se { tiam, alie, .. } => {
+                    self.kontroli_tipojn(tiam)?;
+                    if let Some(a) = alie {
+                        self.kontroli_tipojn(a)?;
+                    }
+                }
+                Ordono::Dum { korpo, .. } => self.kontroli_tipojn(korpo)?,
+                Ordono::Klaso(k) => {
+                    for kampo in &k.kampoj {
+                        self.tipo_ekzistas(&kampo.tipo, kampo.linio)?;
+                    }
+                    for m in k.metodoj.iter().chain(k.konstruilo.iter()) {
+                        self.kontroli_kapon(&m.parametroj, m.redonas.as_ref(), m.linio)?;
+                        self.kontroli_tipojn(&m.korpo)?;
+                    }
+                }
+                Ordono::Interfaco(i) => {
+                    for s in &i.metodoj {
+                        self.kontroli_kapon(&s.parametroj, s.redonas.as_ref(), s.linio)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn kontroli_kapon(&self, parametroj: &[Parametro], redonas: Option<&Tipo>, linio: usize) -> Result<(), Eraro> {
+        for p in parametroj {
+            self.tipo_ekzistas(&p.tipo, p.linio)?;
+        }
+        if let Some(t) = redonas {
+            self.tipo_ekzistas(t, linio)?;
+        }
+        Ok(())
+    }
+
+    fn tipo_ekzistas(&self, tipo: &Tipo, linio: usize) -> Result<(), Eraro> {
+        if let Tipo::Objekto(nomo) = tipo {
+            if !self.klasoj.contains_key(nomo) && !self.interfacoj.contains_key(nomo) {
+                return Err(eraro(
+                    linio,
+                    // "Nekonata tipo" = "Tipo desconocido"
+                    format!("Nekonata tipo '{nomo}'. Uzu entjero, reelo, teksto, bulea, aŭ nomon de klaso aŭ interfaco"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     // ---------- Instrucciones ----------
@@ -148,7 +390,7 @@ impl<W: Write> Interpretilo<W> {
             Ordono::Estu { nomo, tipo, esprimo, linio } => {
                 let valoro = self.taksi(esprimo)?;
                 let valoro = match tipo {
-                    Some(t) => kontroli_tipon(valoro, *t, *linio, &format!("La variablo '{nomo}'"))?,
+                    Some(t) => kontroli_tipon(valoro, t, *linio, &format!("La variablo '{nomo}'"))?,
                     None => valoro,
                 };
                 // Se crea en el ámbito actual. Si ya existía una con el mismo
@@ -156,7 +398,7 @@ impl<W: Write> Interpretilo<W> {
                 self.medioj
                     .last_mut()
                     .expect("ĉiam estas almenaŭ unu medio")
-                    .insert(nomo.clone(), Variablo { valoro, tipo: *tipo });
+                    .insert(nomo.clone(), Variablo { valoro, tipo: tipo.clone() });
             }
 
             Ordono::Asigno { nomo, esprimo, linio } => {
@@ -165,10 +407,21 @@ impl<W: Write> Interpretilo<W> {
                     // "Nedeklarita" = "No declarada"; "Uzu 'estu' por krei ĝin" = "Usá 'estu' para crearla"
                     return Err(eraro(*linio, format!("Nedeklarita variablo '{nomo}'. Uzu 'estu' por krei ĝin")).into());
                 };
-                variablo.valoro = match variablo.tipo {
+                variablo.valoro = match &variablo.tipo {
                     Some(t) => kontroli_tipon(valoro, t, *linio, &format!("La variablo '{nomo}'"))?,
                     None => valoro,
                 };
+            }
+
+            Ordono::KampoAsigno { objekto, kampo, esprimo, linio } => {
+                let objekto = self.objekto_de(objekto, kampo, *linio)?;
+                let valoro = self.taksi(esprimo)?;
+                let klaso = objekto.borrow().klaso.clone();
+                let Some(deklaro) = klaso.trovi_kampon(kampo) else {
+                    return Err(eraro(*linio, format!("La klaso '{}' ne havas kampon '{kampo}'", klaso.nomo)).into());
+                };
+                let valoro = kontroli_tipon(valoro, &deklaro.tipo, *linio, &format!("La kampo '{kampo}'"))?;
+                objekto.borrow_mut().kampoj.insert(kampo.clone(), valoro);
             }
 
             Ordono::Presu { esprimo, linio } => {
@@ -203,9 +456,12 @@ impl<W: Write> Interpretilo<W> {
                 return Err(Interrompo::Redono(valoro, *linio));
             }
 
-            // Una función definida dentro de un bloco se registra al ejecutarse.
+            // Una función definida dentro de un bloque se registra al ejecutarse.
             // (Las del nivel superior ya se registraron en `ruli`.)
-            Ordono::Funkcio { .. } => self.difini(o),
+            Ordono::Funkcio { .. } => self.difini_funkcion(o),
+
+            // Clases e interfaces ya se registraron en `ruli`.
+            Ordono::Klaso(_) | Ordono::Interfaco(_) => {}
         }
         Ok(())
     }
@@ -262,6 +518,9 @@ impl<W: Write> Interpretilo<W> {
                     // "estas funkcio; voku ĝin" = "es una función; llamala"
                     return Err(eraro(*linio, format!("'{nomo}' estas funkcio; voku ĝin per '{nomo}(...)'")));
                 }
+                if self.klasoj.contains_key(nomo) {
+                    return Err(eraro(*linio, format!("'{nomo}' estas klaso; kreu objekton per 'nova {nomo}(...)'")));
+                }
                 Err(eraro(*linio, format!("Nedeklarita variablo '{nomo}'")))
             }
 
@@ -300,8 +559,160 @@ impl<W: Write> Interpretilo<W> {
                 binara_operacio(*op, m, d, *linio)
             }
 
-            Esprimo::Alvoko { nomo, argumentoj, linio } => self.alvoki(nomo, argumentoj, *linio),
+            Esprimo::Alvoko { nomo, argumentoj, linio } => {
+                let Some(funkcio) = self.funkcioj.get(nomo).cloned() else {
+                    if self.klasoj.contains_key(nomo) {
+                        return Err(eraro(*linio, format!("'{nomo}' estas klaso; uzu 'nova {nomo}(...)'")));
+                    }
+                    return Err(eraro(*linio, format!("Nekonata funkcio '{nomo}'")));
+                };
+                self.voki(&funkcio, nomo, argumentoj, *linio, None)
+            }
+
+            // ----- Objetos -----
+
+            Esprimo::Nova { klaso, argumentoj, linio } => self.krei_objekton(klaso, argumentoj, *linio),
+
+            Esprimo::Mem { linio } => match &self.mem {
+                Some(kunteksto) => Ok(Valoro::Objekto(kunteksto.objekto.clone())),
+                None => Err(eraro(*linio, "'mem' nur eblas ene de metodo")),
+            },
+
+            Esprimo::Atingo { objekto, kampo, linio } => {
+                let objekto = self.objekto_de(objekto, kampo, *linio)?;
+                let o = objekto.borrow();
+                if let Some(v) = o.kampoj.get(kampo) {
+                    return Ok(v.clone());
+                }
+                if o.klaso.trovi_metodon(kampo).is_some() {
+                    return Err(eraro(*linio, format!("'{kampo}' estas metodo; voku ĝin per '.{kampo}(...)'")));
+                }
+                Err(eraro(*linio, format!("La klaso '{}' ne havas kampon '{kampo}'", o.klaso.nomo)))
+            }
+
+            Esprimo::MetodoAlvoko { objekto, metodo, argumentoj, linio } => {
+                let objekto = self.objekto_de(objekto, metodo, *linio)?;
+                let klaso = objekto.borrow().klaso.clone();
+                // Despacho dinámico: se busca desde la clase REAL del objeto.
+                // Si `Hundo` redefine `paroli`, se usa el de `Hundo` aunque la
+                // variable se haya declarado como `Besto`.
+                let Some((m, difina_klaso)) = klaso.trovi_metodon(metodo) else {
+                    if klaso.trovi_kampon(metodo).is_some() {
+                        return Err(eraro(*linio, format!("'{metodo}' estas kampo, ne metodo")));
+                    }
+                    return Err(eraro(*linio, format!("La klaso '{}' ne havas metodon '{metodo}'", klaso.nomo)));
+                };
+                let nomo = format!("{}.{metodo}", difina_klaso.nomo);
+                self.voki(&m, &nomo, argumentoj, *linio, Some(MemKunteksto { objekto, klaso: difina_klaso }))
+            }
+
+            Esprimo::PatraAlvoko { metodo, argumentoj, linio } => {
+                let Some(kunteksto) = self.mem.clone() else {
+                    return Err(eraro(*linio, "'patro' nur eblas ene de metodo"));
+                };
+                let Some(patro) = kunteksto.klaso.patro.clone() else {
+                    return Err(eraro(
+                        *linio,
+                        format!("La klaso '{}' ne havas patran klason ('etendas')", kunteksto.klaso.nomo),
+                    ));
+                };
+                match metodo {
+                    // patro.metodo(...): el método del padre, sobre el MISMO objeto.
+                    Some(metodo) => {
+                        let Some((m, difina_klaso)) = patro.trovi_metodon(metodo) else {
+                            return Err(eraro(
+                                *linio,
+                                format!("La patra klaso '{}' ne havas metodon '{metodo}'", patro.nomo),
+                            ));
+                        };
+                        let nomo = format!("{}.{metodo}", difina_klaso.nomo);
+                        let kunteksto = MemKunteksto { objekto: kunteksto.objekto, klaso: difina_klaso };
+                        self.voki(&m, &nomo, argumentoj, *linio, Some(kunteksto))
+                    }
+                    // patro(...): el constructor del padre.
+                    None => match patro.trovi_konstruilon() {
+                        Some((k, difina_klaso)) => {
+                            let nomo = format!("{}.konstruilo", difina_klaso.nomo);
+                            let kunteksto = MemKunteksto { objekto: kunteksto.objekto, klaso: difina_klaso };
+                            self.voki(&k, &nomo, argumentoj, *linio, Some(kunteksto))
+                        }
+                        None if argumentoj.is_empty() => Ok(Valoro::Nenio),
+                        None => Err(eraro(
+                            *linio,
+                            format!("La patra klaso '{}' ne havas konstruilon, do 'patro()' ne akceptas argumentojn", patro.nomo),
+                        )),
+                    },
+                }
+            }
         }
+    }
+
+    /// Evalúa una expresión y exige que sea un objeto (para usar `.kampo` o `.metodo()`).
+    fn objekto_de(&mut self, e: &Esprimo, kio: &str, linio: usize) -> Result<Rc<RefCell<Objekto>>, Eraro> {
+        match self.taksi(e)? {
+            Valoro::Objekto(o) => Ok(o),
+            // El error más común con objetos: usar una variable que vale nenio.
+            Valoro::Nenio => Err(eraro(linio, format!("Ne eblas atingi '{kio}' de nenio"))),
+            alia => Err(eraro(
+                linio,
+                format!("Nur objektoj havas kampojn kaj metodojn, sed ĉi tio estas {}", alia.tipo_nomo()),
+            )),
+        }
+    }
+
+    /// `nova Klaso(argumentoj)`:
+    /// 1. Crea el objeto con todos sus campos (los del padre primero), cada uno
+    ///    con su valor inicial o el valor por defecto de su tipo.
+    /// 2. Llama al constructor (el propio o, si no tiene, el del padre más cercano).
+    fn krei_objekton(&mut self, nomo: &str, argumentoj: &[Esprimo], linio: usize) -> Result<Valoro, Eraro> {
+        let Some(klaso) = self.klasoj.get(nomo).cloned() else {
+            if self.interfacoj.contains_key(nomo) {
+                return Err(eraro(linio, format!("Ne eblas krei objekton de interfaco '{nomo}'; uzu klason kiu realigas ĝin")));
+            }
+            return Err(eraro(linio, format!("Nekonata klaso '{nomo}'")));
+        };
+
+        let objekto = Rc::new(RefCell::new(Objekto { klaso: klaso.clone(), kampoj: HashMap::new() }));
+
+        // 1. Campos, desde el padre más lejano hasta esta clase.
+        let mut ĉeno = Vec::new(); // "ĉeno" = "cadena" (de herencia)
+        let mut k = Some(klaso.clone());
+        while let Some(kk) = k {
+            k = kk.patro.clone();
+            ĉeno.push(kk);
+        }
+        for kk in ĉeno.into_iter().rev() {
+            for kampo in &kk.kampoj {
+                let valoro = match &kampo.komenca {
+                    Some(e) => {
+                        // El valor inicial se evalúa como dentro de un método:
+                        // ve `mem` y las variables globales, no las de quien llama a `nova`.
+                        let kunteksto = MemKunteksto { objekto: objekto.clone(), klaso: kk.clone() };
+                        let v = self.kun_kunteksto(Some(kunteksto), HashMap::new(), |s| s.taksi(e))?;
+                        kontroli_tipon(v, &kampo.tipo, kampo.linio, &format!("La kampo '{}'", kampo.nomo))?
+                    }
+                    None => Valoro::defaŭlta(&kampo.tipo),
+                };
+                objekto.borrow_mut().kampoj.insert(kampo.nomo.clone(), valoro);
+            }
+        }
+
+        // 2. Constructor.
+        match klaso.trovi_konstruilon() {
+            Some((k, difina_klaso)) => {
+                let nomo = format!("{}.konstruilo", difina_klaso.nomo);
+                let kunteksto = MemKunteksto { objekto: objekto.clone(), klaso: difina_klaso };
+                self.voki(&k, &nomo, argumentoj, linio, Some(kunteksto))?;
+            }
+            None if argumentoj.is_empty() => {}
+            None => {
+                return Err(eraro(
+                    linio,
+                    format!("La klaso '{nomo}' ne havas konstruilon, do 'nova {nomo}()' ne akceptas argumentojn"),
+                ))
+            }
+        }
+        Ok(Valoro::Objekto(objekto))
     }
 
     /// Evalúa un operando de `kaj`/`aŭ` y exige que sea bulea.
@@ -315,29 +726,54 @@ impl<W: Write> Interpretilo<W> {
         }
     }
 
-    /// Llama a una función del usuario.
+    /// Ejecuta `f` en un contexto aislado: solo las variables globales más
+    /// `lokaj`, y con `mem` cambiado. Después restaura todo como estaba,
+    /// PASE LO QUE PASE (aunque `f` termine con error).
+    /// "kun kunteksto" = "con contexto".
+    fn kun_kunteksto<T>(
+        &mut self,
+        mem: Option<MemKunteksto>,
+        lokaj: HashMap<String, Variablo>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let ekstera = self.medioj.split_off(1); // todo menos el global
+        self.medioj.push(lokaj);
+        let antaŭa_mem = std::mem::replace(&mut self.mem, mem);
+
+        let rezulto = f(self);
+
+        self.mem = antaŭa_mem;
+        self.medioj.truncate(1);
+        self.medioj.extend(ekstera);
+        rezulto
+    }
+
+    /// Llama a una función, método o constructor.
     ///
     /// Pasos:
-    /// 1. Buscar la función y chequear la cantidad de argumentos.
-    /// 2. Evaluar los argumentos (en el ámbito de quien llama) y chequear sus tipos.
-    /// 3. Dejar visibles SOLO las variables globales y los parámetros:
-    ///    la función no ve las variables locales de quien la llamó.
-    /// 4. Ejecutar el cuerpo hasta un `redonu` o hasta el final.
-    /// 5. Restaurar los ámbitos de quien llamó, pase lo que pase.
-    /// 6. Chequear el valor devuelto contra el tipo de retorno declarado.
-    fn alvoki(&mut self, nomo: &str, argumentoj: &[Esprimo], linio: usize) -> Result<Valoro, Eraro> {
+    /// 1. Chequear la cantidad de argumentos.
+    /// 2. Evaluar los argumentos (en el contexto de quien llama) y chequear sus tipos.
+    /// 3. Ejecutar el cuerpo en un contexto aislado: solo las variables globales,
+    ///    los parámetros y, si es un método, `mem`. La función no ve las
+    ///    variables locales de quien la llamó.
+    /// 4. Chequear el valor devuelto contra el tipo de retorno declarado.
+    fn voki(
+        &mut self,
+        funkcio: &Metodo,
+        nomo: &str,
+        argumentoj: &[Esprimo],
+        linio: usize,
+        mem: Option<MemKunteksto>,
+    ) -> Result<Valoro, Eraro> {
         // 1.
-        let Some(difino) = self.funkcioj.get(nomo).cloned() else {
-            return Err(eraro(linio, format!("Nekonata funkcio '{nomo}'")));
-        };
-        if argumentoj.len() != difino.parametroj.len() {
+        if argumentoj.len() != funkcio.parametroj.len() {
             return Err(eraro(
                 linio,
                 // Esperanto: 1 argumenton (singular), 2 argumentojn (plural).
                 format!(
                     "Funkcio '{nomo}' atendas {} {}, sed ricevis {}",
-                    difino.parametroj.len(),
-                    if difino.parametroj.len() == 1 { "argumenton" } else { "argumentojn" },
+                    funkcio.parametroj.len(),
+                    if funkcio.parametroj.len() == 1 { "argumenton" } else { "argumentojn" },
                     argumentoj.len()
                 ),
             ));
@@ -345,15 +781,15 @@ impl<W: Write> Interpretilo<W> {
 
         // 2.
         let mut lokaj = HashMap::new();
-        for (argumento, parametro) in argumentoj.iter().zip(&difino.parametroj) {
+        for (argumento, parametro) in argumentoj.iter().zip(&funkcio.parametroj) {
             let valoro = self.taksi(argumento)?;
             let valoro = kontroli_tipon(
                 valoro,
-                parametro.tipo,
+                &parametro.tipo,
                 linio,
                 &format!("La parametro '{}' de '{nomo}'", parametro.nomo),
             )?;
-            lokaj.insert(parametro.nomo.clone(), Variablo { valoro, tipo: Some(parametro.tipo) });
+            lokaj.insert(parametro.nomo.clone(), Variablo { valoro, tipo: Some(parametro.tipo.clone()) });
         }
 
         if self.profundo >= self.maks_profundo {
@@ -366,58 +802,48 @@ impl<W: Write> Interpretilo<W> {
 
         // 3.
         self.profundo += 1;
-        let ekstera = self.medioj.split_off(1); // todo menos el global
-        self.medioj.push(lokaj);
-
-        // 4.
-        let mut redono = None;
-        let mut eraro_en_korpo = None;
-        for o in &difino.korpo {
-            match self.plenumi(o) {
-                Ok(()) => {}
-                Err(Interrompo::Redono(v, l)) => {
-                    redono = Some((v, l));
-                    break;
-                }
-                Err(Interrompo::Eraro(e)) => {
-                    eraro_en_korpo = Some(e);
-                    break;
+        let rezulto = self.kun_kunteksto(mem, lokaj, |s| {
+            for o in &funkcio.korpo {
+                match s.plenumi(o) {
+                    Ok(()) => {}
+                    Err(Interrompo::Redono(v, l)) => return Ok(Some((v, l))),
+                    Err(Interrompo::Eraro(e)) => return Err(e),
                 }
             }
-        }
-
-        // 5.
-        self.medioj.truncate(1);
-        self.medioj.extend(ekstera);
+            Ok(None)
+        });
         self.profundo -= 1;
 
-        if let Some(e) = eraro_en_korpo {
-            return Err(e);
-        }
-
-        // 6.
-        match (redono, difino.redonas) {
-            (Some((v, l)), Some(t)) => {
-                kontroli_tipon(v, t, l, &format!("La redonata valoro de '{}'", difino.nomo))
-            }
+        // 4.
+        match (rezulto?, &funkcio.redonas) {
+            (Some((v, l)), Some(t)) => kontroli_tipon(v, t, l, &format!("La redonata valoro de '{nomo}'")),
             (Some((v, _)), None) => Ok(v),
             (None, Some(t)) => Err(eraro(
                 linio,
-                format!("Funkcio '{}' devas redoni valoron de tipo {}, sed finiĝis sen 'redonu'", difino.nomo, t.nomo()),
+                format!("Funkcio '{nomo}' devas redoni valoron de tipo {}, sed finiĝis sen 'redonu'", t.nomo()),
             )),
             (None, None) => Ok(Valoro::Nenio),
         }
     }
 }
 
+/// "paroli(a: entjero): teksto", para mensajes de error de interfaces.
+fn subskribo_teksto(nomo: &str, parametroj: &[Parametro], redonas: Option<&Tipo>) -> String {
+    let p: Vec<String> = parametroj.iter().map(|p| format!("{}: {}", p.nomo, p.tipo.nomo())).collect();
+    match redonas {
+        Some(t) => format!("{nomo}({}): {}", p.join(", "), t.nomo()),
+        None => format!("{nomo}({})", p.join(", ")),
+    }
+}
+
 /// Chequea (y si hace falta convierte) un valor contra un tipo declarado.
 /// `kio` describe qué se está chequeando, para el mensaje de error.
 /// "kontroli tipon" = "controlar el tipo"; "kio" = "qué".
-fn kontroli_tipon(valoro: Valoro, tipo: Tipo, linio: usize, kio: &str) -> Result<Valoro, Eraro> {
+fn kontroli_tipon(valoro: Valoro, tipo: &Tipo, linio: usize, kio: &str) -> Result<Valoro, Eraro> {
     let tipo_nomo = valoro.tipo_nomo();
-    valoro
-        .konverti_al(tipo)
-        .ok_or_else(|| eraro(linio, format!("{kio} devas esti de tipo {}, sed ricevis valoron de tipo {tipo_nomo}", tipo.nomo())))
+    valoro.konverti_al(tipo).ok_or_else(|| {
+        eraro(linio, format!("{kio} devas esti de tipo {}, sed ricevis valoron de tipo {tipo_nomo}", tipo.nomo()))
+    })
 }
 
 /// Aplica un operador binario (excepto `kaj`/`aŭ`, que se tratan aparte).
@@ -462,7 +888,8 @@ fn binara_operacio(op: Operatoro, m: Valoro, d: Valoro, linio: usize) -> Result<
 }
 
 /// Igualdad: los números se comparan por valor aunque uno sea entero y
-/// el otro real (2 == 2.0 es vera); otros tipos distintos nunca son iguales.
+/// el otro real (2 == 2.0 es vera); los objetos, por identidad
+/// (¿es el MISMO objeto?); otros tipos distintos nunca son iguales.
 fn egalas(m: &Valoro, d: &Valoro) -> bool {
     match (m.kiel_nombro(), d.kiel_nombro()) {
         (Some(a), Some(b)) => a == b,
@@ -746,6 +1173,282 @@ mod testoj {
     fn eraroj_havas_ĝustan_linion() {
         let e = ruli("estu a = 1;\n\npresu a / 0;").unwrap_err();
         assert_eq!(e.linio, 3);
+    }
+
+    // ---------- Clases y objetos ----------
+
+    const BESTOJ: &str = r#"
+        interfaco Parolanto {
+            funkcio paroli(): teksto;
+        }
+
+        klaso Besto {
+            nomo: teksto;
+            kruroj: entjero = 4;
+
+            konstruilo(nomo: teksto) {
+                mem.nomo = nomo;
+            }
+
+            funkcio priskribi(): teksto {
+                redonu mem.nomo + " havas " + mem.kruroj + " krurojn";
+            }
+
+            funkcio paroli(): teksto {
+                redonu "...";
+            }
+        }
+
+        klaso Hundo etendas Besto realigas Parolanto {
+            funkcio paroli(): teksto {
+                redonu "Hup hup!";
+            }
+        }
+
+        klaso Birdo etendas Besto realigas Parolanto {
+            flugas: bulea = vera;
+
+            konstruilo(nomo: teksto) {
+                patro(nomo);
+                mem.kruroj = 2;
+            }
+
+            funkcio paroli(): teksto {
+                redonu "Pip! (kaj ne " + patro.paroli() + ")";
+            }
+        }
+    "#;
+
+    fn kun_bestoj(kodo: &str) -> Result<String, Eraro> {
+        ruli(&format!("{BESTOJ}\n{kodo}"))
+    }
+
+    #[test]
+    fn objekto_kaj_kampoj() {
+        assert_eq!(kun_bestoj(r#"estu b = nova Besto("Kato"); presu b.nomo; presu b.kruroj;"#).unwrap(), "Kato\n4\n");
+    }
+
+    /// Un método heredado ve los campos del objeto real.
+    #[test]
+    fn heredado_metodo() {
+        assert_eq!(
+            kun_bestoj(r#"presu nova Hundo("Rex").priskribi();"#).unwrap(),
+            "Rex havas 4 krurojn\n"
+        );
+    }
+
+    /// `patro(nomo)` llama al constructor del padre; `patro.paroli()` al método del padre.
+    #[test]
+    fn patro_konstruilo_kaj_metodo() {
+        assert_eq!(
+            kun_bestoj(r#"estu b = nova Birdo("Tweety"); presu b.priskribi(); presu b.paroli();"#).unwrap(),
+            "Tweety havas 2 krurojn\nPip! (kaj ne ...)\n"
+        );
+    }
+
+    /// Despacho dinámico: la variable es de tipo interfaz, pero se ejecuta el
+    /// método de la clase real de cada objeto.
+    #[test]
+    fn dinamika_elekto_de_metodo() {
+        let kodo = r#"
+            funkcio aŭdi(p: Parolanto) { presu p.paroli(); }
+            aŭdi(nova Hundo("Rex"));
+            aŭdi(nova Birdo("Tweety"));
+            estu b: Besto = nova Hundo("Max");
+            presu b.paroli();
+        "#;
+        assert_eq!(kun_bestoj(kodo).unwrap(), "Hup hup!\nPip! (kaj ne ...)\nHup hup!\n");
+    }
+
+    /// Los objetos se comparten por referencia.
+    #[test]
+    fn objektoj_estas_referencoj() {
+        let kodo = r#"
+            estu a = nova Hundo("Rex");
+            estu b = a;
+            b.nomo = "Max";
+            presu a.nomo;
+            presu a == b;
+            presu a == nova Hundo("Max");
+        "#;
+        assert_eq!(kun_bestoj(kodo).unwrap(), "Max\nvera\nmalvera\n");
+    }
+
+    /// Una función que recibe un objeto puede modificarlo.
+    #[test]
+    fn funkcio_ŝanĝas_objekton() {
+        let kodo = r#"
+            funkcio renomi(b: Besto, nova_nomo: teksto) { b.nomo = nova_nomo; }
+            estu h = nova Hundo("Rex");
+            renomi(h, "Bobi");
+            presu h.nomo;
+        "#;
+        assert_eq!(kun_bestoj(kodo).unwrap(), "Bobi\n");
+    }
+
+    #[test]
+    fn presi_objekton() {
+        assert_eq!(
+            kun_bestoj(r#"presu nova Birdo("Tweety");"#).unwrap(),
+            "Birdo { nomo: \"Tweety\", kruroj: 2, flugas: vera }\n"
+        );
+    }
+
+    /// Objetos dentro de objetos, `nenio` como valor por defecto, y cadenas de `.`
+    #[test]
+    fn nestitaj_objektoj() {
+        let kodo = r#"
+            klaso Nodo {
+                valoro: entjero;
+                sekva: Nodo;
+                konstruilo(valoro: entjero, sekva: Nodo) { mem.valoro = valoro; mem.sekva = sekva; }
+            }
+            estu listo = nova Nodo(1, nova Nodo(2, nova Nodo(3, nenio)));
+            presu listo.sekva.sekva.valoro;
+            estu n = listo;
+            estu sumo = 0;
+            dum n != nenio { sumo = sumo + n.valoro; n = n.sekva; }
+            presu sumo;
+        "#;
+        assert_eq!(ruli(kodo).unwrap(), "3\n6\n");
+    }
+
+    /// Las clases se pueden usar antes de su definición, y el padre puede estar abajo.
+    #[test]
+    fn klasoj_difinitaj_poste() {
+        let kodo = r#"
+            presu nova B().saluti();
+            klaso B etendas A { }
+            klaso A { funkcio saluti(): teksto { redonu "saluton"; } }
+        "#;
+        assert_eq!(ruli(kodo).unwrap(), "saluton\n");
+    }
+
+    /// Un método que se llama a sí mismo a través de `mem`, con recursión.
+    #[test]
+    fn mem_metodo_rekursio() {
+        let kodo = r#"
+            klaso Kalkulilo {
+                funkcio fakt(n: entjero): entjero {
+                    se n <= 1 { redonu 1; }
+                    redonu n * mem.fakt(n - 1);
+                }
+            }
+            presu nova Kalkulilo().fakt(5);
+        "#;
+        assert_eq!(ruli(kodo).unwrap(), "120\n");
+    }
+
+    /// Dentro de un método heredado, `patro` es el padre de la clase donde
+    /// está ESCRITO el método, no el padre de la clase del objeto.
+    #[test]
+    fn patro_estas_relativa_al_difina_klaso() {
+        let kodo = r#"
+            klaso A { funkcio nomo(): teksto { redonu "A"; } }
+            klaso B etendas A { funkcio nomo(): teksto { redonu "B>" + patro.nomo(); } }
+            klaso C etendas B { funkcio nomo(): teksto { redonu "C>" + patro.nomo(); } }
+            presu nova C().nomo();
+        "#;
+        assert_eq!(ruli(kodo).unwrap(), "C>B>A\n");
+    }
+
+    /// Una clase sin constructor usa el del padre.
+    #[test]
+    fn heredita_konstruilo() {
+        assert_eq!(kun_bestoj(r#"presu nova Hundo("Rex").nomo;"#).unwrap(), "Rex\n");
+    }
+
+    // ---------- Errores con clases ----------
+
+    #[test]
+    fn interfacaj_eraroj() {
+        assert_eq!(
+            eraro_de("interfaco I { funkcio f(): entjero; }\nklaso A realigas I { }"),
+            "La klaso 'A' realigas 'I', sed mankas la metodo 'f(): entjero'"
+        );
+        assert_eq!(
+            eraro_de("interfaco I { funkcio f(x: entjero): entjero; }\nklaso A realigas I { funkcio f(x: teksto): entjero { redonu 1; } }"),
+            "La metodo 'f' de 'A' ne kongruas kun la interfaco 'I': atendis 'f(x: entjero): entjero', sed trovis 'f(x: teksto): entjero'"
+        );
+        assert_eq!(eraro_de("klaso A realigas I { }"), "Nekonata interfaco 'I'");
+        assert_eq!(
+            eraro_de("klaso B { }\nklaso A realigas B { }"),
+            "'B' estas klaso; por klasoj uzu 'etendas', ne 'realigas'"
+        );
+        assert_eq!(
+            eraro_de("interfaco I { }\nklaso A etendas I { }"),
+            "'I' estas interfaco; por interfacoj uzu 'realigas', ne 'etendas'"
+        );
+        assert_eq!(
+            eraro_de("interfaco I { }\nestu x = nova I();"),
+            "Ne eblas krei objekton de interfaco 'I'; uzu klason kiu realigas ĝin"
+        );
+    }
+
+    #[test]
+    fn heredadaj_eraroj() {
+        assert_eq!(eraro_de("klaso A etendas Nenia { }"), "Nekonata patra klaso 'Nenia'");
+        assert_eq!(
+            eraro_de("klaso A etendas B { }\nklaso B etendas A { }"),
+            "Cikla heredado: la klaso 'A' heredas (nerekte) de si mem"
+        );
+        assert_eq!(
+            eraro_de("klaso A { x: entjero; }\nklaso B etendas A { x: entjero; }"),
+            "La kampo 'x' jam ekzistas en la patra klaso 'A'"
+        );
+        assert_eq!(
+            eraro_de("klaso A { x: entjero; funkcio x() { } }"),
+            "La klaso 'A' jam havas membron 'x'"
+        );
+        assert_eq!(
+            eraro_de("klaso A { funkcio f() { presu patro.f(); } }\nnova A().f();"),
+            "La klaso 'A' ne havas patran klason ('etendas')"
+        );
+    }
+
+    #[test]
+    fn objektaj_rultempaj_eraroj() {
+        assert_eq!(eraro_de("estu x = nova Nenia();"), "Nekonata klaso 'Nenia'");
+        assert_eq!(kun_bestoj(r#"presu nova Hundo("R").koloro;"#).unwrap_err().mesaĝo, "La klaso 'Hundo' ne havas kampon 'koloro'");
+        assert_eq!(kun_bestoj(r#"nova Hundo("R").koloro = 1;"#).unwrap_err().mesaĝo, "La klaso 'Hundo' ne havas kampon 'koloro'");
+        assert_eq!(kun_bestoj(r#"nova Hundo("R").kuri();"#).unwrap_err().mesaĝo, "La klaso 'Hundo' ne havas metodon 'kuri'");
+        assert_eq!(kun_bestoj(r#"presu nova Hundo("R").paroli;"#).unwrap_err().mesaĝo, "'paroli' estas metodo; voku ĝin per '.paroli(...)'");
+        assert_eq!(kun_bestoj(r#"nova Hundo("R").nomo();"#).unwrap_err().mesaĝo, "'nomo' estas kampo, ne metodo");
+        assert_eq!(
+            kun_bestoj(r#"nova Hundo("R").kruroj = "kvar";"#).unwrap_err().mesaĝo,
+            "La kampo 'kruroj' devas esti de tipo entjero, sed ricevis valoron de tipo teksto"
+        );
+        assert_eq!(eraro_de("estu b = nenio;\npresu b.nomo;"), "Ne eblas atingi 'nomo' de nenio");
+        assert_eq!(eraro_de("estu x = 5;\npresu x.nomo;"), "Nur objektoj havas kampojn kaj metodojn, sed ĉi tio estas entjero");
+        assert_eq!(
+            kun_bestoj(r#"estu p: Parolanto = 5;"#).unwrap_err().mesaĝo,
+            "La variablo 'p' devas esti de tipo Parolanto, sed ricevis valoron de tipo entjero"
+        );
+        assert_eq!(
+            kun_bestoj(r#"estu h: Hundo = nova Birdo("T");"#).unwrap_err().mesaĝo,
+            "La variablo 'h' devas esti de tipo Hundo, sed ricevis valoron de tipo Birdo"
+        );
+        assert_eq!(
+            kun_bestoj(r#"nova Hundo();"#).unwrap_err().mesaĝo,
+            "Funkcio 'Besto.konstruilo' atendas 1 argumenton, sed ricevis 0"
+        );
+        assert_eq!(
+            eraro_de("klaso A { }\nnova A(1);"),
+            "La klaso 'A' ne havas konstruilon, do 'nova A()' ne akceptas argumentojn"
+        );
+        assert_eq!(eraro_de("klaso A { }\npresu A;"), "'A' estas klaso; kreu objekton per 'nova A(...)'");
+        assert_eq!(eraro_de("klaso A { }\nA();"), "'A' estas klaso; uzu 'nova A(...)'");
+    }
+
+    /// Un tipo desconocido se detecta ANTES de ejecutar: no se imprime nada.
+    #[test]
+    fn nekonata_tipo_antaŭ_ruli() {
+        let e = ruli("presu 1;\nestu a: nombro = 1;").unwrap_err();
+        assert_eq!(
+            e.mesaĝo,
+            "Nekonata tipo 'nombro'. Uzu entjero, reelo, teksto, bulea, aŭ nomon de klaso aŭ interfaco"
+        );
+        assert_eq!(e.linio, 2);
     }
 
     #[test]

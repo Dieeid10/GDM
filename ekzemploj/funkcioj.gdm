@@ -1,0 +1,29 @@
+// funkcioj.gdm — Funciones y recursión.
+
+funkcio faktorialo(n: entjero): entjero {
+    se n <= 1 {
+        redonu 1;
+    }
+    redonu n * faktorialo(n - 1);
+}
+
+funkcio fibonaĉi(n: entjero): entjero {
+    se n < 2 {
+        redonu n;
+    }
+    redonu fibonaĉi(n - 1) + fibonaĉi(n - 2);
+}
+
+// Sin tipo de retorno: no devuelve nada, solo imprime.
+funkcio saluti(nomo: teksto) {
+    presu "Saluton, " + nomo + "!";
+}
+
+saluti("mondo");
+presu "10! = " + faktorialo(10);
+
+estu i = 0;
+dum i <= 10 {
+    presu "fib(" + i + ") = " + fibonaĉi(i);
+    i = i + 1;
+}

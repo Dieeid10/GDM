@@ -1,0 +1,39 @@
+{
+  "name": "gdm-lingvo",
+  "displayName": "gdm — Esperanto programlingvo",
+  "description": "Resaltado de sintaxis y snippets para gdm, el lenguaje de programación en esperanto.",
+  "version": "0.1.0",
+  "publisher": "diego-bassi",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "gdm",
+        "aliases": ["gdm", "GDM"],
+        "extensions": [".gdm"],
+        "firstLine": "^#!.*\\bgdm\\b",
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "gdm",
+        "scopeName": "source.gdm",
+        "path": "./syntaxes/gdm.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "gdm",
+        "path": "./snippets/gdm.json"
+      }
+    ]
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "estu": {
+    "prefix": "estu",
+    "body": ["estu ${1:nomo} = ${2:valoro};"],
+    "description": "Declarar una variable"
+  },
+  "estu kun tipo": {
+    "prefix": "estut",
+    "body": ["estu ${1:nomo}: ${2|entjero,reelo,teksto,bulea|} = ${3:valoro};"],
+    "description": "Declarar una variable con tipo"
+  },
+  "presu": {
+    "prefix": "presu",
+    "body": ["presu ${1:\"Saluton, mondo!\"};"],
+    "description": "Imprimir un valor"
+  },
+  "se": {
+    "prefix": "se",
+    "body": ["se ${1:kondiĉo} {", "\t$0", "}"],
+    "description": "Condicional"
+  },
+  "se alie": {
+    "prefix": "sealie",
+    "body": ["se ${1:kondiĉo} {", "\t$2", "} alie {", "\t$0", "}"],
+    "description": "Condicional con alie"
+  },
+  "dum": {
+    "prefix": "dum",
+    "body": ["dum ${1:kondiĉo} {", "\t$0", "}"],
+    "description": "Ciclo mientras"
+  },
+  "nombra ciklo": {
+    "prefix": "por",
+    "body": [
+      "estu ${1:i} = ${2:0};",
+      "dum $1 < ${3:10} {",
+      "\t$0",
+      "\t$1 = $1 + 1;",
+      "}"
+    ],
+    "description": "Ciclo contando de un número a otro"
+  },
+  "funkcio": {
+    "prefix": "funkcio",
+    "body": [
+      "funkcio ${1:nomo}(${2:x}: ${3|entjero,reelo,teksto,bulea|}): ${4|entjero,reelo,teksto,bulea|} {",
+      "\t$0",
+      "\tredonu ${5:x};",
+      "}"
+    ],
+    "description": "Definir una función"
+  }
+}

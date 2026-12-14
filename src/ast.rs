@@ -9,18 +9,21 @@
 /// - Reelo = Real (número decimal)
 /// - Teksto = Texto
 /// - Bulea = Booleano
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// - Objekto = una clase o interfaz definida por el usuario, por su nombre
+///   (`b: Besto`, `p: Parolanto`). Una variable de este tipo también puede valer `nenio`.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Tipo {
     Entjero,
     Reelo,
     Teksto,
     Bulea,
+    Objekto(String),
 }
 
 impl Tipo {
-    /// Convierte el nombre escrito en Esperanto a su variante correspondiente.
+    /// Convierte el nombre escrito en Esperanto a un tipo primitivo.
     ///
-    /// Devuelve `None` si `nomo` no corresponde a un tipo conocido.
+    /// Devuelve `None` si `nomo` no corresponde a un tipo primitivo.
     /// - "nenio" no es un tipo de dato y también devuelve `None`.
     pub fn el_nomo(nomo: &str) -> Option<Tipo> {
         match nomo {
@@ -32,14 +35,21 @@ impl Tipo {
         }
     }
 
+    /// Como `el_nomo`, pero cualquier otro nombre se toma como clase o interfaz.
+    /// Si esa clase existe o no, lo verifica el intérprete antes de ejecutar.
+    pub fn el_nomo_aŭ_objekto(nomo: String) -> Tipo {
+        Tipo::el_nomo(&nomo).unwrap_or(Tipo::Objekto(nomo))
+    }
+
     /// Nombre del tipo tal como se escribe en gdm. Se usa en mensajes de error.
     /// "nomo" significa "nombre".
-    pub fn nomo(&self) -> &'static str {
+    pub fn nomo(&self) -> &str {
         match self {
             Tipo::Entjero => "entjero",
             Tipo::Reelo => "reelo",
             Tipo::Teksto => "teksto",
             Tipo::Bulea => "bulea",
+            Tipo::Objekto(nomo) => nomo,
         }
     }
 }
@@ -134,6 +144,20 @@ pub enum Esprimo {
     /// `maldekstra` significa "izquierda", `dekstra` significa "derecha".
     /// Ambos se almacenan como `Box<Esprimo>` para representar el AST recursivamente.
     Binara { op: Operatoro, maldekstra: Box<Esprimo>, dekstra: Box<Esprimo>, linio: usize },
+
+    // --- Objetos ---
+    /// Lectura de un campo: `objekto.kampo`. "atingo" significa "acceso".
+    Atingo { objekto: Box<Esprimo>, kampo: String, linio: usize },
+    /// Llamada a un método: `objekto.metodo(argumentoj)`.
+    MetodoAlvoko { objekto: Box<Esprimo>, metodo: String, argumentoj: Vec<Esprimo>, linio: usize },
+    /// Creación de un objeto: `nova Klaso(argumentoj)`.
+    Nova { klaso: String, argumentoj: Vec<Esprimo>, linio: usize },
+    /// El objeto actual dentro de un método: `mem` (this / self).
+    Mem { linio: usize },
+    /// Llamada a la clase padre (super):
+    /// - `patro.metodo(...)` → `metodo: Some("metodo")`
+    /// - `patro(...)` dentro de un constructor → `metodo: None` (constructor del padre)
+    PatraAlvoko { metodo: Option<String>, argumentoj: Vec<Esprimo>, linio: usize },
 }
 
 /// Parámetro de una función: nombre, tipo declarado y línea.
@@ -141,6 +165,62 @@ pub enum Esprimo {
 pub struct Parametro {
     pub nomo: String,
     pub tipo: Tipo,
+    pub linio: usize,
+}
+
+/// Una función con cuerpo: método de una clase o constructor.
+/// "metodo" significa "método".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Metodo {
+    pub nomo: String,
+    pub parametroj: Vec<Parametro>,
+    pub korpo: Vec<Ordono>,
+    pub redonas: Option<Tipo>,
+    pub linio: usize,
+}
+
+/// Campo de una clase: `nomo: teksto;` o con valor inicial `aĝo: entjero = 0;`.
+/// Sin valor inicial, empieza en 0, 0.0, "", malvera o nenio según el tipo.
+/// "kampo" significa "campo"; "komenca" significa "inicial".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kampo {
+    pub nomo: String,
+    pub tipo: Tipo,
+    pub komenca: Option<Esprimo>,
+    pub linio: usize,
+}
+
+/// Definición de una clase.
+///
+/// `klaso Hundo etendas Besto realigas Parolanto, Ludanto { ... }`
+/// - `patro`: la clase de la que hereda (`etendas`), si hay.
+/// - `interfacoj`: las interfaces que promete cumplir (`realigas`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KlasoDifino {
+    pub nomo: String,
+    pub patro: Option<String>,
+    pub interfacoj: Vec<String>,
+    pub kampoj: Vec<Kampo>,
+    pub konstruilo: Option<Metodo>,
+    pub metodoj: Vec<Metodo>,
+    pub linio: usize,
+}
+
+/// Firma de un método dentro de una interfaz: nombre, parámetros y retorno,
+/// pero SIN cuerpo. "subskribo" significa "firma".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subskribo {
+    pub nomo: String,
+    pub parametroj: Vec<Parametro>,
+    pub redonas: Option<Tipo>,
+    pub linio: usize,
+}
+
+/// Definición de una interfaz: una lista de métodos que una clase debe tener.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InterfacoDifino {
+    pub nomo: String,
+    pub metodoj: Vec<Subskribo>,
     pub linio: usize,
 }
 
@@ -177,6 +257,12 @@ pub enum Ordono {
     Redonu { esprimo: Option<Esprimo>, linio: usize },
     /// Definición de función. `redonas` ("devuelve") es el tipo de retorno, si lo hay.
     Funkcio { nomo: String, parametroj: Vec<Parametro>, korpo: Vec<Ordono>, redonas: Option<Tipo>, linio: usize },
+    /// Asignación a un campo: `objekto.kampo = esprimo;`.
+    KampoAsigno { objekto: Esprimo, kampo: String, esprimo: Esprimo, linio: usize },
+    /// Definición de clase.
+    Klaso(KlasoDifino),
+    /// Definición de interfaz.
+    Interfaco(InterfacoDifino),
 }
 
 #[cfg(test)]

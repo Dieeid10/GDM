@@ -63,6 +63,13 @@ impl Leksilo {
     /// "skani" significa "escanear". No se detiene en el primer
     /// error: así el usuario puede corregir varios problemas a la vez.
     pub fn skani(mut self) -> Result<Vec<Token>, Vec<Eraro>> {
+        // Línea "shebang": si el archivo empieza con "#!" (ej. `#!/usr/bin/env gdm`),
+        // se ignora esa primera línea. Así un .gdm puede ejecutarse como script en Linux.
+        if self.signoj.starts_with(&['#', '!']) {
+            while self.rigardi() != '\n' && !self.ĉe_fino() {
+                self.antaŭeniri();
+            }
+        }
         while !self.ĉe_fino() {
             // Cada token nuevo comienza donde quedó el puntero actual.
             self.komenco = self.nuna;
@@ -435,6 +442,24 @@ mod testoj {
         assert_eq!(
             tipoj("se alie dum funkcio redonu vera malvera nenio kaj aŭ ne presu"),
             vec![Se, Alie, Dum, Funkcio, Redonu, Vera, Malvera, Nenio, Kaj, Au, Ne, Presu, Fino]
+        );
+    }
+
+    /// La línea "#!" del principio se ignora; en otro lugar, '#' sigue siendo un error.
+    #[test]
+    fn shebang() {
+        assert_eq!(tipoj("#!/usr/bin/env gdm\npresu 1;"), vec![Presu, Entjero(1), Punktokomo, Fino]);
+        let t = Leksilo::nova("#!/usr/bin/env gdm\npresu 1;").skani().unwrap();
+        assert_eq!(t[0].linio, 2);
+        assert!(Leksilo::nova("presu 1;\n#!x").skani().is_err());
+    }
+
+    /// Palabras clave de clases e interfaces.
+    #[test]
+    fn klasaj_ŝlosilvortoj() {
+        assert_eq!(
+            tipoj("klaso interfaco etendas realigas mem nova konstruilo patro"),
+            vec![Klaso, Interfaco, Etendas, Realigas, Mem, Nova, Konstruilo, Patro, Fino]
         );
     }
 
