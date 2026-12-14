@@ -104,7 +104,17 @@ impl Leksilo {
             '{' => self.aldoni(TokenTipo::MaldekstraVinkto),
             '}' => self.aldoni(TokenTipo::DekstraVinkto),
             ',' => self.aldoni(TokenTipo::Komo),
-            '.' => self.aldoni(TokenTipo::Punkto),
+            '[' => self.aldoni(TokenTipo::MaldekstraKvadrata),
+            ']' => self.aldoni(TokenTipo::DekstraKvadrata),
+            // "." (acceso), ".." (rango) o "..=" (rango con el final)
+            '.' => {
+                let t = if self.kongruas('.') {
+                    if self.kongruas('=') { TokenTipo::PunktojEgala } else { TokenTipo::Punktoj }
+                } else {
+                    TokenTipo::Punkto
+                };
+                self.aldoni(t)
+            }
             ';' => self.aldoni(TokenTipo::Punktokomo),
             ':' => self.aldoni(TokenTipo::Dupunkto),
             '+' => self.aldoni(TokenTipo::Plus),
@@ -115,7 +125,13 @@ impl Leksilo {
             // Símbolos que pueden tener una o dos apariciones: se mira el siguiente
             // caracter para distinguir, por ejemplo, "=" de "==".
             '=' => {
-                let t = if self.kongruas('=') { TokenTipo::EgalaEgala } else { TokenTipo::Egala };
+                let t = if self.kongruas('=') {
+                    TokenTipo::EgalaEgala
+                } else if self.kongruas('>') {
+                    TokenTipo::Sago
+                } else {
+                    TokenTipo::Egala
+                };
                 self.aldoni(t)
             }
             '&' => {
@@ -461,6 +477,23 @@ mod testoj {
             tipoj("klaso interfaco etendas realigas mem nova konstruilo patro"),
             vec![Klaso, Interfaco, Etendas, Realigas, Mem, Nova, Konstruilo, Patro, Fino]
         );
+    }
+
+    /// Corchetes, rangos y la flecha de `kongruu`.
+    #[test]
+    fn kolektaj_simboloj() {
+        assert_eq!(
+            tipoj("[ ] 0..10 1..=5 a.b => por en elekto kongruu"),
+            vec![
+                MaldekstraKvadrata, DekstraKvadrata,
+                Entjero(0), Punktoj, Entjero(10),
+                Entjero(1), PunktojEgala, Entjero(5),
+                Identigilo("a".into()), Punkto, Identigilo("b".into()),
+                Sago, Por, En, Elekto, Kongruu, Fino
+            ]
+        );
+        // Un decimal sigue funcionando, y "1..2" no se confunde con "1." + ".2".
+        assert_eq!(tipoj("1.5"), vec![Reelo(1.5), Fino]);
     }
 
     /// Comprueba la equivalencia entre el sistema x y las letras esperanto.

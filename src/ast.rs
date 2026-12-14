@@ -9,8 +9,12 @@
 /// - Reelo = Real (número decimal)
 /// - Teksto = Texto
 /// - Bulea = Booleano
-/// - Objekto = una clase o interfaz definida por el usuario, por su nombre
-///   (`b: Besto`, `p: Parolanto`). Una variable de este tipo también puede valer `nenio`.
+/// - Objekto = una clase, interfaz o `elekto` definida por el usuario, por su nombre
+///   (`b: Besto`, `p: Parolanto`, `k: Koloro`). Una clase o interfaz también puede valer `nenio`.
+///
+/// Colecciones. El tipo de los elementos es OPCIONAL:
+/// - `listo` acepta cualquier cosa; `listo<entjero>` solo enteros.
+/// - `None` significa "sin restricción".
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tipo {
     Entjero,
@@ -18,12 +22,26 @@ pub enum Tipo {
     Teksto,
     Bulea,
     Objekto(String),
+    /// `listo` / `listo<T>`: lista
+    Listo(Option<Box<Tipo>>),
+    /// `vortaro` / `vortaro<K, V>`: diccionario ("vortaro" = libro de palabras)
+    Vortaro(Option<Box<(Tipo, Tipo)>>),
+    /// `aro` / `aro<T>`: conjunto
+    Aro(Option<Box<Tipo>>),
+    /// `opo` / `opo<A, B, ...>`: tupla (de duopo, triopo...)
+    Opo(Option<Vec<Tipo>>),
+    /// `stako` / `stako<T>`: pila
+    Stako(Option<Box<Tipo>>),
+    /// `vico` / `vico<T>`: cola
+    Vico(Option<Box<Tipo>>),
+    /// `intervalo`: rango de enteros (0..10)
+    Intervalo,
 }
 
 impl Tipo {
-    /// Convierte el nombre escrito en Esperanto a un tipo primitivo.
+    /// Convierte un nombre simple (sin `<...>`) en tipo.
     ///
-    /// Devuelve `None` si `nomo` no corresponde a un tipo primitivo.
+    /// Devuelve `None` si `nomo` no corresponde a un tipo del lenguaje.
     /// - "nenio" no es un tipo de dato y también devuelve `None`.
     pub fn el_nomo(nomo: &str) -> Option<Tipo> {
         match nomo {
@@ -31,25 +49,55 @@ impl Tipo {
             "reelo" => Some(Tipo::Reelo),
             "teksto" => Some(Tipo::Teksto),
             "bulea" => Some(Tipo::Bulea),
+            "listo" => Some(Tipo::Listo(None)),
+            "vortaro" => Some(Tipo::Vortaro(None)),
+            "aro" => Some(Tipo::Aro(None)),
+            "opo" => Some(Tipo::Opo(None)),
+            "stako" => Some(Tipo::Stako(None)),
+            "vico" => Some(Tipo::Vico(None)),
+            "intervalo" => Some(Tipo::Intervalo),
             _ => None,
         }
     }
 
-    /// Como `el_nomo`, pero cualquier otro nombre se toma como clase o interfaz.
-    /// Si esa clase existe o no, lo verifica el intérprete antes de ejecutar.
+    /// Como `el_nomo`, pero cualquier otro nombre se toma como clase, interfaz o elekto.
+    /// Si existe o no, lo verifica el intérprete antes de ejecutar.
     pub fn el_nomo_aŭ_objekto(nomo: String) -> Tipo {
         Tipo::el_nomo(&nomo).unwrap_or(Tipo::Objekto(nomo))
     }
 
-    /// Nombre del tipo tal como se escribe en gdm. Se usa en mensajes de error.
+    /// Nombre del tipo tal como se escribe en gdm, con sus parámetros:
+    /// "entjero", "listo<teksto>", "vortaro<teksto, entjero>"...
     /// "nomo" significa "nombre".
-    pub fn nomo(&self) -> &str {
+    pub fn nomo(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl std::fmt::Display for Tipo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Tipo::Entjero => "entjero",
-            Tipo::Reelo => "reelo",
-            Tipo::Teksto => "teksto",
-            Tipo::Bulea => "bulea",
-            Tipo::Objekto(nomo) => nomo,
+            Tipo::Entjero => write!(f, "entjero"),
+            Tipo::Reelo => write!(f, "reelo"),
+            Tipo::Teksto => write!(f, "teksto"),
+            Tipo::Bulea => write!(f, "bulea"),
+            Tipo::Objekto(nomo) => write!(f, "{nomo}"),
+            Tipo::Listo(None) => write!(f, "listo"),
+            Tipo::Listo(Some(t)) => write!(f, "listo<{t}>"),
+            Tipo::Vortaro(None) => write!(f, "vortaro"),
+            Tipo::Vortaro(Some(kv)) => write!(f, "vortaro<{}, {}>", kv.0, kv.1),
+            Tipo::Aro(None) => write!(f, "aro"),
+            Tipo::Aro(Some(t)) => write!(f, "aro<{t}>"),
+            Tipo::Opo(None) => write!(f, "opo"),
+            Tipo::Opo(Some(tt)) => {
+                let partoj: Vec<String> = tt.iter().map(|t| t.to_string()).collect();
+                write!(f, "opo<{}>", partoj.join(", "))
+            }
+            Tipo::Stako(None) => write!(f, "stako"),
+            Tipo::Stako(Some(t)) => write!(f, "stako<{t}>"),
+            Tipo::Vico(None) => write!(f, "vico"),
+            Tipo::Vico(Some(t)) => write!(f, "vico<{t}>"),
+            Tipo::Intervalo => write!(f, "intervalo"),
         }
     }
 }
@@ -79,6 +127,8 @@ pub enum Operatoro {
     Kaj,             // &&: kaj / y lógico
     Au,              // ||: aŭ / o lógico
 
+    En,       // en: ¿está adentro? (3 en [1, 2, 3] -> vera)
+
     // --- Unarios ---
     Ne,       // !: ne / negación lógica (ne vera -> malvera)
     Negativo, // -: negativo / cambio de signo (-5). Distinto de Subtraho,
@@ -103,6 +153,7 @@ impl Operatoro {
             Operatoro::PliOl => ">",
             Operatoro::Kaj => "kaj",
             Operatoro::Au => "aŭ",
+            Operatoro::En => "en",
             Operatoro::Ne => "ne",
             Operatoro::Negativo => "-",
         }
@@ -158,6 +209,18 @@ pub enum Esprimo {
     /// - `patro.metodo(...)` → `metodo: Some("metodo")`
     /// - `patro(...)` dentro de un constructor → `metodo: None` (constructor del padre)
     PatraAlvoko { metodo: Option<String>, argumentoj: Vec<Esprimo>, linio: usize },
+
+    // --- Colecciones ---
+    /// `[1, 2, 3]`
+    Listo { elementoj: Vec<Esprimo>, linio: usize },
+    /// `{"a": 1, "b": 2}`. "paroj" = "pares".
+    Vortaro { paroj: Vec<(Esprimo, Esprimo)>, linio: usize },
+    /// `(1, "du", vera)`; con un solo elemento, `(1,)`.
+    Opo { elementoj: Vec<Esprimo>, linio: usize },
+    /// `a..b` (sin b) o `a..=b` (con b, "inkluziva").
+    Intervalo { komenco: Box<Esprimo>, fino: Box<Esprimo>, inkluziva: bool, linio: usize },
+    /// `kolekto[indekso]`: un elemento, o una parte si el índice es un rango.
+    Indeksado { objekto: Box<Esprimo>, indekso: Box<Esprimo>, linio: usize },
 }
 
 /// Parámetro de una función: nombre, tipo declarado y línea.
@@ -216,6 +279,42 @@ pub struct Subskribo {
     pub linio: usize,
 }
 
+/// Una variante de un `elekto`: `Cirklo(reelo)` o `Ruĝa` (sin datos).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Varianto {
+    pub nomo: String,
+    pub kampoj: Vec<Tipo>,
+    pub linio: usize,
+}
+
+/// Definición de un enum: `elekto Formo { Cirklo(reelo), Kvadrato(reelo), Punkto }`.
+/// "elekto" significa "elección": un valor es UNA de las variantes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ElektoDifino {
+    pub nomo: String,
+    pub variantoj: Vec<Varianto>,
+    pub linio: usize,
+}
+
+/// Patrón de un caso de `kongruu`. "ŝablono" significa "molde, patrón".
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ŝablono {
+    /// `Formo.Cirklo(r)`: una variante; los nombres reciben los datos (`_` = ignorar).
+    Varianto { elekto: String, varianto: String, ligoj: Vec<String>, linio: usize },
+    /// `1`, `"saluton"`, `vera`, `nenio`: un valor fijo.
+    Valoro(Esprimo),
+    /// `alie`: cualquier otro caso. "ĉio" = "todo".
+    Ĉio,
+}
+
+/// Un caso de `kongruu`: `ŝablono => { korpo }`. "kazo" significa "caso".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kazo {
+    pub ŝablono: Ŝablono,
+    pub korpo: Vec<Ordono>,
+    pub linio: usize,
+}
+
 /// Definición de una interfaz: una lista de métodos que una clase debe tener.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InterfacoDifino {
@@ -263,6 +362,18 @@ pub enum Ordono {
     Klaso(KlasoDifino),
     /// Definición de interfaz.
     Interfaco(InterfacoDifino),
+    /// Definición de enum.
+    Elekto(ElektoDifino),
+    /// `por x en kolekto { }` o `por i, x en kolekto { }`.
+    Por { variabloj: Vec<String>, kolekto: Esprimo, korpo: Vec<Ordono>, linio: usize },
+    /// `kolekto[indekso] = esprimo;`
+    IndeksAsigno { objekto: Esprimo, indekso: Esprimo, esprimo: Esprimo, linio: usize },
+    /// `haltu;`: sale del `dum` o `por` más cercano (break).
+    Haltu { linio: usize },
+    /// `daŭrigu;`: salta a la próxima vuelta del `dum` o `por` (continue).
+    Daŭrigu { linio: usize },
+    /// `kongruu esprimo { kazoj }` (match).
+    Kongruu { esprimo: Esprimo, kazoj: Vec<Kazo>, linio: usize },
 }
 
 #[cfg(test)]

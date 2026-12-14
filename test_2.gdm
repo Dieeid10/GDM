@@ -1,0 +1,301 @@
+// test.gdm — Prueba completa de gdm. Se verifica solo:
+// cada línea muestra ✓ si el resultado es el esperado, o ✗ si no.
+
+estu pasis = 0;
+estu malsukcesis = 0;
+
+funkcio kontroli(priskribo: teksto, bone: bulea) {
+    se bone {
+        pasis = pasis + 1;
+        presu "  ✓ " + priskribo;
+    } alie {
+        malsukcesis = malsukcesis + 1;
+        presu "  ✗ " + priskribo + "   <-- MALBONE";
+    }
+}
+
+// =====================================================================
+presu "1. Bazoj";
+// =====================================================================
+kontroli("aritmetiko kun prioritato", 2 + 3 * 4 == 14);
+kontroli("krampoj", (2 + 3) * 4 == 20);
+kontroli("entjera divido", 7 / 2 == 3);
+kontroli("reela divido", 7 / 2.0 == 3.5);
+kontroli("modulo", 17 % 5 == 2);
+kontroli("negativo", -3 * -3 == 9);
+kontroli("teksto + nombro", "aĝo: " + 30 == "aĝo: 30");
+kontroli("logiko", 3 > 2 kaj ne (1 == 2) aŭ malvera);
+kontroli("2 == 2.0", 2 == 2.0);
+
+estu x: entjero = 10;
+x = x + 5;
+kontroli("variablo kun tipo", x == 15);
+
+estu rezulto = "";
+se x > 20 { rezulto = "granda"; }
+alie se x > 10 { rezulto = "meza"; }
+alie { rezulto = "malgranda"; }
+kontroli("se / alie se / alie", rezulto == "meza");
+
+estu i = 0;
+estu sumo = 0;
+dum i < 5 {
+    i = i + 1;
+    sumo = sumo + i;
+}
+kontroli("dum", sumo == 15);
+
+// =====================================================================
+presu "2. Funkcioj";
+// =====================================================================
+funkcio faktorialo(n: entjero): entjero {
+    se n <= 1 { redonu 1; }
+    redonu n * faktorialo(n - 1);
+}
+funkcio fibonaĉi(n: entjero): entjero {
+    se n < 2 { redonu n; }
+    redonu fibonaĉi(n - 1) + fibonaĉi(n - 2);
+}
+kontroli("faktorialo(10)", faktorialo(10) == 3628800);
+kontroli("fibonaĉi(15)", fibonaĉi(15) == 610);
+kontroli("funkcio difinita poste", duobla(21) == 42);
+funkcio duobla(n: entjero): entjero { redonu n * 2; }
+
+// =====================================================================
+presu "3. Klasoj, heredado, interfacoj";
+// =====================================================================
+interfaco Parolanto {
+    funkcio paroli(): teksto;
+}
+
+klaso Besto {
+    nomo: teksto;
+    kruroj: entjero = 4;
+    konstruilo(nomo: teksto) { mem.nomo = nomo; }
+    funkcio priskribi(): teksto { redonu mem.nomo + " (" + mem.kruroj + ")"; }
+}
+
+klaso Hundo etendas Besto realigas Parolanto {
+    funkcio paroli(): teksto { redonu "Hup!"; }
+}
+
+klaso Birdo etendas Besto realigas Parolanto {
+    konstruilo(nomo: teksto) {
+        patro(nomo);
+        mem.kruroj = 2;
+    }
+    funkcio paroli(): teksto { redonu "Pip!"; }
+    funkcio priskribi(): teksto { redonu "Birdo " + patro.priskribi(); }
+}
+
+estu rex = nova Hundo("Rex");
+estu tweety = nova Birdo("Tweety");
+kontroli("kampo", rex.nomo == "Rex");
+kontroli("valoro de kampo", rex.kruroj == 4);
+kontroli("heredita metodo", rex.priskribi() == "Rex (4)");
+kontroli("patro(...) kaj patro.metodo()", tweety.priskribi() == "Birdo Tweety (2)");
+
+funkcio aŭdi(p: Parolanto): teksto { redonu p.paroli(); }
+kontroli("interfaco: Hundo", aŭdi(rex) == "Hup!");
+kontroli("interfaco: Birdo", aŭdi(tweety) == "Pip!");
+
+estu alia_rex = rex;
+alia_rex.nomo = "Max";
+kontroli("objektoj estas referencoj", rex.nomo == "Max");
+kontroli("== kun objektoj", rex == alia_rex kaj rex != nova Hundo("Max"));
+
+// =====================================================================
+presu "4. listo";
+// =====================================================================
+estu l: listo<entjero> = [5, 3, 8];
+l.aldoni(1);
+kontroli("aldoni", l == [5, 3, 8, 1]);
+kontroli("indekso", l[0] == 5 kaj l[-1] == 1);
+kontroli("tranĉo", l[1..3] == [3, 8]);
+kontroli("malferma tranĉo", l[2..] == [8, 1] kaj l[..2] == [5, 3]);
+l[0] = 10;
+kontroli("ŝanĝi per indekso", l[0] == 10);
+l.ordigi();
+kontroli("ordigi", l == [1, 3, 8, 10]);
+kontroli("forpreni", l.forpreni() == 10 kaj longo(l) == 3);
+kontroli("en", 3 en l kaj ne (99 en l));
+kontroli("trovi", l.trovi(8) == 2 kaj l.trovi(99) == -1);
+kontroli("kunigi", l.kunigi("-") == "1-3-8");
+kontroli("+ de listoj", [1] + [2, 3] == [1, 2, 3]);
+kontroli("tipo", tipo(l) == "listo<entjero>");
+
+estu a = [1, 2];
+estu b = a;
+b.aldoni(3);
+kontroli("listoj estas referencoj", a == [1, 2, 3]);
+estu c = a.kopio();
+c.aldoni(4);
+kontroli("kopio estas aparta", longo(a) == 3);
+
+// =====================================================================
+presu "5. vortaro";
+// =====================================================================
+estu aĝoj: vortaro<teksto, entjero> = {"Ana": 25, "Bo": 30};
+aĝoj["Ĉe"] = 40;
+kontroli("legi", aĝoj["Bo"] == 30);
+kontroli("aldoni", longo(aĝoj) == 3);
+kontroli("en (ŝlosilo)", "Ana" en aĝoj kaj ne ("Zo" en aĝoj));
+kontroli("akiri kun defaŭlto", aĝoj.akiri("Zo", 0) == 0);
+kontroli("ŝlosiloj en ordo", aĝoj.ŝlosiloj() == ["Ana", "Bo", "Ĉe"]);
+kontroli("forigi", aĝoj.forigi("Bo") == 30 kaj longo(aĝoj) == 2);
+
+estu kalkulo: vortaro<teksto, entjero> = {};
+por vorto en "a b a c a".dividi(" ") {
+    kalkulo[vorto] = kalkulo.akiri(vorto, 0) + 1;
+}
+kontroli("kalkuli vortojn", kalkulo == {"a": 3, "b": 1, "c": 1});
+
+// =====================================================================
+presu "6. aro";
+// =====================================================================
+estu s = aro([1, 2, 2, 3, 3, 3]);
+kontroli("sen ripetoj", longo(s) == 3);
+kontroli("aldoni nova", s.aldoni(4) == vera);
+kontroli("aldoni ripeta", s.aldoni(1) == malvera);
+estu t = aro([3, 4, 5]);
+kontroli("unio", s.unio(t) == aro([1, 2, 3, 4, 5]));
+kontroli("komunaĵo", s.komunaĵo(t) == aro([3, 4]));
+kontroli("diferenco", s.diferenco(t) == aro([1, 2]));
+
+// =====================================================================
+presu "7. opo";
+// =====================================================================
+funkcio min_maks(l: listo<entjero>): opo<entjero, entjero> {
+    estu min = l[0];
+    estu maks = l[0];
+    por n en l {
+        se n < min { min = n; }
+        se n > maks { maks = n; }
+    }
+    redonu (min, maks);
+}
+estu mm = min_maks([4, 9, 1, 7]);
+kontroli("opo kiel rezulto", mm == (1, 9));
+kontroli("indekso de opo", mm[0] == 1 kaj mm[1] == 9);
+
+// =====================================================================
+presu "8. stako kaj vico";
+// =====================================================================
+estu st: stako<teksto> = stako();
+st.puŝi("a");
+st.puŝi("b");
+st.puŝi("c");
+kontroli("stako: supro", st.supro() == "c");
+kontroli("stako: lasta eniris, unua eliras", st.forpreni() == "c" kaj st.forpreni() == "b");
+
+estu vi = vico();
+vi.envicigi(1);
+vi.envicigi(2);
+vi.envicigi(3);
+kontroli("vico: unua eniris, unua eliras", vi.elvicigi() == 1 kaj vi.elvicigi() == 2);
+kontroli("vico: restas unu", longo(vi) == 1);
+
+// =====================================================================
+presu "9. intervalo kaj por";
+// =====================================================================
+estu s1 = 0;
+por n en 1..=100 { s1 = s1 + n; }
+kontroli("sumo 1..=100", s1 == 5050);
+kontroli("listo(0..4)", listo(0..4) == [0, 1, 2, 3]);
+kontroli("en intervalo", 5 en 0..10 kaj ne (10 en 0..10));
+
+estu paroj = "";
+por i, x en ["a", "b"] { paroj = paroj + i + x; }
+kontroli("por i, x", paroj == "0a1b");
+
+// =====================================================================
+presu "10. teksto kiel sekvenco";
+// =====================================================================
+estu v = "Esperanto";
+kontroli("unua litero", v[0] == "E");
+kontroli("lasta litero", v[-1] == "o");
+kontroli("tranĉo", v[0..5] == "Esper");
+kontroli("longo", longo(v) == 9);
+kontroli("ĉapelitaj literoj", "ĉu"[0] == "ĉ" kaj longo("ĉu") == 2);
+estu inversa = "";
+por litero en "abc" { inversa = litero + inversa; }
+kontroli("inversigi", inversa == "cba");
+kontroli("majuskloj", "abc".majuskloj() == "ABC");
+kontroli("dividi", "a,b,c".dividi(",") == ["a", "b", "c"]);
+kontroli("anstataŭigi", "a-b".anstataŭigi("-", "+") == "a+b");
+
+// =====================================================================
+presu "11. elekto kaj kongruu";
+// =====================================================================
+elekto Formo {
+    Cirklo(reelo),
+    Rektangulo(reelo, reelo),
+    Punkto,
+}
+
+funkcio areo(f: Formo): reelo {
+    kongruu f {
+        Formo.Cirklo(r) => { redonu 3.0 * r * r; }
+        Formo.Rektangulo(l, a) => { redonu l * a; }
+        Formo.Punkto => { redonu 0.0; }
+    }
+}
+kontroli("Cirklo", areo(Formo.Cirklo(2)) == 12.0);
+kontroli("Rektangulo", areo(Formo.Rektangulo(3, 4)) == 12.0);
+kontroli("Punkto", areo(Formo.Punkto) == 0.0);
+kontroli("== kun elekto", Formo.Cirklo(1) == Formo.Cirklo(1.0));
+
+funkcio nomo_de(n: entjero): teksto {
+    kongruu n {
+        1 => { redonu "unu"; }
+        2 => { redonu "du"; }
+        alie => { redonu "multe"; }
+    }
+}
+kontroli("kongruu kun nombroj", nomo_de(2) == "du" kaj nomo_de(7) == "multe");
+
+// =====================================================================
+presu "12. haltu kaj daŭrigu";
+// =====================================================================
+estu paraj = [];
+por n en 1..=10 {
+    se n % 2 == 1 { daŭrigu; }
+    paraj.aldoni(n);
+}
+kontroli("daŭrigu", paraj == [2, 4, 6, 8, 10]);
+
+estu unua_granda = 0;
+por n en [3, 8, 15, 4, 20] {
+    se n > 10 {
+        unua_granda = n;
+        haltu;
+    }
+}
+kontroli("haltu", unua_granda == 15);
+
+estu eksteraj = 0;
+por i en 0..3 {
+    por j en 0..3 {
+        se j == 1 { haltu; }
+    }
+    eksteraj = eksteraj + 1;
+}
+kontroli("haltu nur la interna ciklo", eksteraj == 3);
+
+// =====================================================================
+presu "13. tipo";
+// =====================================================================
+kontroli("tipo(entjero)", tipo(1) == "entjero");
+kontroli("tipo(reelo)", tipo(1.5) == "reelo");
+kontroli("tipo(teksto)", tipo("a") == "teksto");
+kontroli("tipo(objekto)", tipo(rex) == "Hundo");
+kontroli("tipo(elekto)", tipo(Formo.Punkto) == "Formo");
+kontroli("tipo(vortaro)", tipo(aĝoj) == "vortaro<teksto, entjero>");
+
+// =====================================================================
+presu "";
+se malsukcesis == 0 {
+    presu "Ĉiuj " + pasis + " testoj pasis! 🎉";
+} alie {
+    presu pasis + " pasis, " + malsukcesis + " malsukcesis.";
+}

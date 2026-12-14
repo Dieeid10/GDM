@@ -9,6 +9,7 @@
 mod ast;
 mod eraro;
 mod interpretilo;
+mod kolektoj;
 mod lexer;
 mod parser;
 mod token;
@@ -134,17 +135,17 @@ fn ruli_en_konzolo<W: Write>(interpretilo: &mut Interpretilo<W>, fonto: &str) {
     if fonto.trim().is_empty() {
         return;
     }
-    // `;` opcional: si falta, se agrega en una línea nueva (así no queda
-    // adentro de un comentario `//` que hubiera al final).
-    let fonto = if fonto.ends_with(';') || fonto.ends_with('}') {
-        fonto.to_string()
-    } else {
-        format!("{fonto}\n;")
-    };
-
-    let ordonoj = match kompili(&fonto) {
+    // `;` opcional: si lo escrito no compila tal cual y no termina en `;`,
+    // se prueba agregándolo en una línea nueva (así no queda adentro de un
+    // comentario `//`). Se prueba primero sin agregar porque `se x { }` no
+    // lleva `;`, pero `estu v = {}` sí.
+    let ordonoj = match kompili(fonto) {
         Ok(o) => o,
-        Err(eraroj) => return montri_erarojn(&eraroj),
+        Err(eraroj) if fonto.ends_with(';') => return montri_erarojn(&eraroj),
+        Err(_) => match kompili(&format!("{fonto}\n;")) {
+            Ok(o) => o,
+            Err(eraroj) => return montri_erarojn(&eraroj),
+        },
     };
 
     // Una expresión sola: mostrar su valor (salvo `nenio`, para que llamar a

@@ -16,6 +16,13 @@ pub struct Eraro {
     pub mesaĝo: String,
 }
 
+impl Eraro {
+    /// Atajo para crear un error. "nova" significa "nuevo".
+    pub fn nova(linio: usize, mesaĝo: impl Into<String>) -> Eraro {
+        Eraro { linio, mesaĝo: mesaĝo.into() }
+    }
+}
+
 impl fmt::Display for Eraro {
     /// Representa el error con su número de línea para mostrarlo al usuario.
     /// Ejemplo: "[linio 3] Eraro: Teksto ne fermita".

@@ -23,6 +23,8 @@ pub enum TokenTipo {
     Oblikvo,          // /
     Procento,         // %
     Dupunkto,         // :
+    MaldekstraKvadrata, // [
+    DekstraKvadrata,    // ]
 
     // --- Símbolos de uno o dos caracteres ---
     Egala,       // =
@@ -32,6 +34,9 @@ pub enum TokenTipo {
     PliEgala,    // >=
     Malpli,      // <
     MalpliEgala, // <=
+    Punktoj,      // ..    rango sin el final:  0..10  → 0, 1, ..., 9
+    PunktojEgala, // ..=   rango con el final:  1..=10 → 1, 2, ..., 10
+    Sago,         // =>    en los casos de `kongruu` ("sago" = flecha)
 
     // --- Literales ---
     Identigilo(String), // nombres: x, nomo, ĉiuj_pomoj
@@ -63,6 +68,14 @@ pub enum TokenTipo {
     Nova,       // new                 (nova = nuevo)
     Konstruilo, // constructor         (konstrui = construir; -ilo = herramienta)
     Patro,      // super               (patro = padre)
+
+    // --- Colecciones, enums y match ---
+    Por,     // for                 (por = para)
+    En,      // in                  (en = en)
+    Elekto,  // enum                (elekto = elección)
+    Kongruu, // match               (kongrui = coincidir)
+    Haltu,   // break               (halti = detenerse)
+    Daŭrigu, // continue            (daŭrigi = continuar)
 
     Fino, // fin del archivo
 }
@@ -106,6 +119,12 @@ pub fn ŝlosilvorto(vorto: &str) -> Option<TokenTipo> {
         "nova" => TokenTipo::Nova,
         "konstruilo" => TokenTipo::Konstruilo,
         "patro" => TokenTipo::Patro,
+        "por" => TokenTipo::Por,
+        "en" => TokenTipo::En,
+        "elekto" => TokenTipo::Elekto,
+        "kongruu" => TokenTipo::Kongruu,
+        "haltu" => TokenTipo::Haltu,
+        "daŭrigu" => TokenTipo::Daŭrigu,
         _ => return None,
     };
     Some(tipo)

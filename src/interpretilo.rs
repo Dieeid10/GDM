@@ -24,7 +24,8 @@
 
 use crate::ast::*;
 use crate::eraro::Eraro;
-use crate::valoro::{Klaso, Objekto, Valoro};
+use crate::kolektoj;
+use crate::valoro::{ElektoValoro, Klaso, Objekto, Sekvenco, Valoro, VortaroDatumoj};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -51,12 +52,17 @@ struct MemKunteksto {
 /// Motivos por los que se interrumpe la ejecución normal de instrucciones.
 ///
 /// `redonu` no es un error, pero tiene que "saltar" hacia afuera atravesando
-/// todos los `se` y `dum` hasta llegar a la función. Usar el mismo canal que
+/// todos los `se` y `dum` hasta llegar a la función. Lo mismo `haltu` y
+/// `daŭrigu`, que saltan hasta el ciclo más cercano. Usar el mismo canal que
 /// los errores (`Err`) permite hacerlo con el operador `?`.
 /// "interrompo" significa "interrupción".
 enum Interrompo {
     Eraro(Eraro),
     Redono(Valoro, usize),
+    /// `haltu;`: salir del ciclo.
+    Haltu,
+    /// `daŭrigu;`: pasar a la próxima vuelta.
+    Daŭrigu,
 }
 
 impl From<Eraro> for Interrompo {
@@ -79,6 +85,8 @@ pub struct Interpretilo<W: Write> {
     klasoj: HashMap<String, Rc<Klaso>>,
     /// Interfaces registradas, por nombre.
     interfacoj: HashMap<String, Rc<InterfacoDifino>>,
+    /// Enums (`elekto`) registrados, por nombre.
+    elektoj: HashMap<String, Rc<ElektoDifino>>,
     /// El objeto actual (`mem`) si estamos dentro de un método.
     mem: Option<MemKunteksto>,
     /// Adonde imprime `presu`. En el programa real es la consola;
@@ -99,6 +107,7 @@ impl<W: Write> Interpretilo<W> {
             funkcioj: HashMap::new(),
             klasoj: HashMap::new(),
             interfacoj: HashMap::new(),
+            elektoj: HashMap::new(),
             mem: None,
             eligo,
             profundo: 0,
@@ -120,6 +129,7 @@ impl<W: Write> Interpretilo<W> {
     ///    Así un error de nombre aparece enseguida, no a mitad del programa.
     /// "ruli" significa "hacer correr, ejecutar".
     pub fn ruli(&mut self, ordonoj: &[Ordono]) -> Result<(), Eraro> {
+        self.registri_elektojn(ordonoj)?;
         self.registri_interfacojn(ordonoj)?;
         self.registri_klasojn(ordonoj)?;
 
@@ -144,6 +154,9 @@ impl<W: Write> Interpretilo<W> {
                 Err(Interrompo::Redono(_, linio)) => {
                     return Err(eraro(linio, "'redonu' nur eblas ene de funkcio"))
                 }
+                Err(Interrompo::Haltu | Interrompo::Daŭrigu) => {
+                    return Err(eraro(0, "'haltu' kaj 'daŭrigu' nur eblas ene de ciklo"))
+                }
             }
         }
         Ok(())
@@ -164,6 +177,24 @@ impl<W: Write> Interpretilo<W> {
     }
 
     // ---------- Registro de interfaces y clases ----------
+
+    fn registri_elektojn(&mut self, ordonoj: &[Ordono]) -> Result<(), Eraro> {
+        let mut viditaj = HashSet::new();
+        for o in ordonoj {
+            let Ordono::Elekto(e) = o else { continue };
+            if !viditaj.insert(e.nomo.as_str()) {
+                return Err(eraro(e.linio, format!("Elekto '{}' jam estas difinita", e.nomo)));
+            }
+            let mut variantoj = HashSet::new();
+            for v in &e.variantoj {
+                if !variantoj.insert(v.nomo.as_str()) {
+                    return Err(eraro(v.linio, format!("La elekto '{}' jam havas varianton '{}'", e.nomo, v.nomo)));
+                }
+            }
+            self.elektoj.insert(e.nomo.clone(), Rc::new(e.clone()));
+        }
+        Ok(())
+    }
 
     fn registri_interfacojn(&mut self, ordonoj: &[Ordono]) -> Result<(), Eraro> {
         let mut viditaj = HashSet::new();
@@ -202,6 +233,9 @@ impl<W: Write> Interpretilo<W> {
             }
             if self.interfacoj.contains_key(&k.nomo) {
                 return Err(eraro(k.linio, format!("'{}' jam estas nomo de interfaco", k.nomo)));
+            }
+            if self.elektoj.contains_key(&k.nomo) {
+                return Err(eraro(k.linio, format!("'{}' jam estas nomo de elekto", k.nomo)));
             }
         }
 
@@ -339,6 +373,20 @@ impl<W: Write> Interpretilo<W> {
                     }
                 }
                 Ordono::Dum { korpo, .. } => self.kontroli_tipojn(korpo)?,
+                Ordono::Por { korpo, .. } => self.kontroli_tipojn(korpo)?,
+                Ordono::Elekto(e) => {
+                    for v in &e.variantoj {
+                        for t in &v.kampoj {
+                            self.tipo_ekzistas(t, v.linio)?;
+                        }
+                    }
+                }
+                Ordono::Kongruu { kazoj, linio, .. } => {
+                    self.kontroli_kongruu(kazoj, *linio)?;
+                    for k in kazoj {
+                        self.kontroli_tipojn(&k.korpo)?;
+                    }
+                }
                 Ordono::Klaso(k) => {
                     for kampo in &k.kampoj {
                         self.tipo_ekzistas(&kampo.tipo, kampo.linio)?;
@@ -369,13 +417,107 @@ impl<W: Write> Interpretilo<W> {
         Ok(())
     }
 
+    /// Verifica que un tipo exista, también dentro de `< >`:
+    /// en `listo<Besto>`, la clase `Besto` tiene que existir.
     fn tipo_ekzistas(&self, tipo: &Tipo, linio: usize) -> Result<(), Eraro> {
-        if let Tipo::Objekto(nomo) = tipo {
-            if !self.klasoj.contains_key(nomo) && !self.interfacoj.contains_key(nomo) {
+        match tipo {
+            Tipo::Objekto(nomo) => {
+                if !self.klasoj.contains_key(nomo) && !self.interfacoj.contains_key(nomo) && !self.elektoj.contains_key(nomo) {
+                    return Err(eraro(
+                        linio,
+                        // "Nekonata tipo" = "Tipo desconocido"
+                        format!("Nekonata tipo '{nomo}'. Uzu entjero, reelo, teksto, bulea, kolekton, aŭ nomon de klaso, interfaco aŭ elekto"),
+                    ));
+                }
+            }
+            Tipo::Listo(Some(t)) | Tipo::Stako(Some(t)) | Tipo::Vico(Some(t)) => self.tipo_ekzistas(t, linio)?,
+            Tipo::Aro(Some(t)) => {
+                self.tipo_ekzistas(t, linio)?;
+                self.ŝlosila_tipo(t, "ero de aro", linio)?;
+            }
+            Tipo::Vortaro(Some(kv)) => {
+                self.tipo_ekzistas(&kv.0, linio)?;
+                self.tipo_ekzistas(&kv.1, linio)?;
+                self.ŝlosila_tipo(&kv.0, "ŝlosilo de vortaro", linio)?;
+            }
+            Tipo::Opo(Some(tipoj)) => {
+                for t in tipoj {
+                    self.tipo_ekzistas(t, linio)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Las claves de un `vortaro` y los elementos de un `aro` tienen que ser
+    /// valores que no cambian y se comparan exactamente.
+    fn ŝlosila_tipo(&self, tipo: &Tipo, kio: &str, linio: usize) -> Result<(), Eraro> {
+        let bona = match tipo {
+            Tipo::Entjero | Tipo::Teksto | Tipo::Bulea => true,
+            Tipo::Opo(Some(tipoj)) => return tipoj.iter().try_for_each(|t| self.ŝlosila_tipo(t, kio, linio)),
+            Tipo::Opo(None) => true,
+            Tipo::Objekto(nomo) => self.elektoj.contains_key(nomo),
+            _ => false,
+        };
+        if bona {
+            Ok(())
+        } else {
+            Err(eraro(
+                linio,
+                format!("{tipo} ne povas esti {kio}; uzu entjero, teksto, bulea, opo aŭ elekto"),
+            ))
+        }
+    }
+
+    /// Antes de ejecutar, revisa cada `kongruu`:
+    /// - que las variantes nombradas existan y tengan la cantidad justa de datos;
+    /// - que, si solo hay variantes de un elekto y no hay `alie`, estén TODAS.
+    ///   Así olvidarse un caso es un error que se ve enseguida.
+    fn kontroli_kongruu(&self, kazoj: &[Kazo], linio: usize) -> Result<(), Eraro> {
+        let mut kovritaj: HashMap<&str, HashSet<&str>> = HashMap::new(); // "kovritaj" = "cubiertas"
+        let mut havas_alie = false;
+        let mut havas_valorojn = false;
+        for kazo in kazoj {
+            match &kazo.ŝablono {
+                Ŝablono::Ĉio => havas_alie = true,
+                Ŝablono::Valoro(_) => havas_valorojn = true,
+                Ŝablono::Varianto { elekto, varianto, ligoj, linio } => {
+                    let Some(difino) = self.elektoj.get(elekto) else {
+                        return Err(eraro(*linio, format!("Nekonata elekto '{elekto}'")));
+                    };
+                    let Some(v) = difino.variantoj.iter().find(|v| &v.nomo == varianto) else {
+                        return Err(eraro(*linio, format!("La elekto '{elekto}' ne havas varianton '{varianto}'")));
+                    };
+                    if ligoj.len() != v.kampoj.len() {
+                        return Err(eraro(
+                            *linio,
+                            format!(
+                                "'{elekto}.{varianto}' havas {} datumo(j)n, sed la ŝablono donas {} nomo(j)n",
+                                v.kampoj.len(),
+                                ligoj.len()
+                            ),
+                        ));
+                    }
+                    kovritaj.entry(elekto.as_str()).or_default().insert(varianto.as_str());
+                }
+            }
+        }
+        if !havas_alie && !havas_valorojn && kovritaj.len() == 1 {
+            let (elekto, kovritaj) = kovritaj.into_iter().next().unwrap();
+            let mankantaj: Vec<&str> = self.elektoj[elekto]
+                .variantoj
+                .iter()
+                .map(|v| v.nomo.as_str())
+                .filter(|v| !kovritaj.contains(v))
+                .collect();
+            if !mankantaj.is_empty() {
                 return Err(eraro(
                     linio,
-                    // "Nekonata tipo" = "Tipo desconocido"
-                    format!("Nekonata tipo '{nomo}'. Uzu entjero, reelo, teksto, bulea, aŭ nomon de klaso aŭ interfaco"),
+                    format!(
+                        "'kongruu' ne kovras ĉiujn variantojn de '{elekto}': mankas {}. Aldonu ilin aŭ 'alie'",
+                        mankantaj.join(", ")
+                    ),
                 ));
             }
         }
@@ -444,9 +586,14 @@ impl<W: Write> Interpretilo<W> {
 
             Ordono::Dum { kondiĉo, korpo, linio } => {
                 while self.kondiĉo(kondiĉo, *linio)? {
-                    self.bloko(korpo)?;
+                    if !Self::cikla_paŝo(self.bloko(korpo))? {
+                        break;
+                    }
                 }
             }
+
+            Ordono::Haltu { .. } => return Err(Interrompo::Haltu),
+            Ordono::Daŭrigu { .. } => return Err(Interrompo::Daŭrigu),
 
             Ordono::Redonu { esprimo, linio } => {
                 let valoro = match esprimo {
@@ -460,8 +607,49 @@ impl<W: Write> Interpretilo<W> {
             // (Las del nivel superior ya se registraron en `ruli`.)
             Ordono::Funkcio { .. } => self.difini_funkcion(o),
 
-            // Clases e interfaces ya se registraron en `ruli`.
-            Ordono::Klaso(_) | Ordono::Interfaco(_) => {}
+            // Clases, interfaces y elektoj ya se registraron en `ruli`.
+            Ordono::Klaso(_) | Ordono::Interfaco(_) | Ordono::Elekto(_) => {}
+
+            Ordono::IndeksAsigno { objekto, indekso, esprimo, linio } => {
+                let kolekto = self.taksi(objekto)?;
+                let indekso = self.taksi(indekso)?;
+                let valoro = self.taksi(esprimo)?;
+                kolektoj::agordi_indekson(&kolekto, &indekso, valoro, *linio)?;
+            }
+
+            // por x en kolekto { }        → x es cada elemento (en un vortaro, cada clave)
+            // por i, x en kolekto { }     → i es la posición (en un vortaro, la clave) y x el valor
+            Ordono::Por { variabloj, kolekto, korpo, linio } => {
+                let kolekto = self.taksi(kolekto)?;
+                let estas_vortaro = matches!(kolekto, Valoro::Vortaro(_));
+                for (unua, dua) in kolektoj::eroj_por_iteri(&kolekto, *linio)? {
+                    let mut medio = HashMap::new();
+                    if variabloj.len() == 2 {
+                        medio.insert(variabloj[0].clone(), Variablo { valoro: unua, tipo: None });
+                        medio.insert(variabloj[1].clone(), Variablo { valoro: dua, tipo: None });
+                    } else {
+                        let valoro = if estas_vortaro { unua } else { dua };
+                        medio.insert(variabloj[0].clone(), Variablo { valoro, tipo: None });
+                    }
+                    if !Self::cikla_paŝo(self.bloko_kun(medio, korpo))? {
+                        break;
+                    }
+                }
+            }
+
+            Ordono::Kongruu { esprimo, kazoj, linio } => {
+                let valoro = self.taksi(esprimo)?;
+                for kazo in kazoj {
+                    if let Some(ligoj) = self.kongruas(&kazo.ŝablono, &valoro)? {
+                        return self.bloko_kun(ligoj, &kazo.korpo);
+                    }
+                }
+                return Err(eraro(
+                    *linio,
+                    format!("Neniu kazo de 'kongruu' kongruas kun la valoro {valoro}; aldonu 'alie'"),
+                )
+                .into());
+            }
         }
         Ok(())
     }
@@ -469,7 +657,26 @@ impl<W: Write> Interpretilo<W> {
     /// Ejecuta un bloque en un ámbito nuevo, y saca ese ámbito al terminar,
     /// INCLUSO si hubo un error o un `redonu` en el medio.
     fn bloko(&mut self, ordonoj: &[Ordono]) -> Result<(), Interrompo> {
-        self.medioj.push(HashMap::new());
+        self.bloko_kun(HashMap::new(), ordonoj)
+    }
+
+    /// Interpreta el resultado de una vuelta de un ciclo:
+    /// - terminó normal o con `daŭrigu` → seguir (`true`);
+    /// - terminó con `haltu` → cortar el ciclo (`false`);
+    /// - error o `redonu` → se pasa hacia afuera.
+    /// "cikla paŝo" = "paso del ciclo".
+    fn cikla_paŝo(rezulto: Result<(), Interrompo>) -> Result<bool, Interrompo> {
+        match rezulto {
+            Ok(()) | Err(Interrompo::Daŭrigu) => Ok(true),
+            Err(Interrompo::Haltu) => Ok(false),
+            Err(alia) => Err(alia),
+        }
+    }
+
+    /// Como `bloko`, pero el ámbito nuevo empieza con algunas variables
+    /// (la variable del `por`, o los nombres de un caso de `kongruu`).
+    fn bloko_kun(&mut self, medio: HashMap<String, Variablo>, ordonoj: &[Ordono]) -> Result<(), Interrompo> {
+        self.medioj.push(medio);
         let mut rezulto = Ok(());
         for o in ordonoj {
             rezulto = self.plenumi(o);
@@ -479,6 +686,29 @@ impl<W: Write> Interpretilo<W> {
         }
         self.medioj.pop();
         rezulto
+    }
+
+    /// ¿El valor encaja en el patrón? Si sí, devuelve las variables que crea
+    /// (los nombres entre paréntesis reciben los datos de la variante).
+    fn kongruas(&mut self, ŝablono: &Ŝablono, valoro: &Valoro) -> Result<Option<HashMap<String, Variablo>>, Eraro> {
+        Ok(match ŝablono {
+            Ŝablono::Ĉio => Some(HashMap::new()),
+            Ŝablono::Valoro(e) => {
+                let atendata = self.taksi(e)?;
+                egalas(&atendata, valoro).then(HashMap::new)
+            }
+            Ŝablono::Varianto { elekto, varianto, ligoj, .. } => match valoro {
+                Valoro::Elekto(e) if &e.elekto == elekto && &e.varianto == varianto => Some(
+                    ligoj
+                        .iter()
+                        .zip(&e.datumoj)
+                        .filter(|(nomo, _)| nomo.as_str() != "_") // `_` = no me interesa este dato
+                        .map(|(nomo, d)| (nomo.clone(), Variablo { valoro: d.clone(), tipo: None }))
+                        .collect(),
+                ),
+                _ => None,
+            },
+        })
     }
 
     /// Evalúa la condición de un `se` o `dum`. Tiene que ser `bulea`:
@@ -553,6 +783,12 @@ impl<W: Write> Interpretilo<W> {
                 }
             }
 
+            Esprimo::Binara { op: Operatoro::En, maldekstra, dekstra, linio } => {
+                let ero = self.taksi(maldekstra)?;
+                let kolekto = self.taksi(dekstra)?;
+                Ok(Valoro::Bulea(kolektoj::enhavas(&kolekto, &ero, *linio)?))
+            }
+
             Esprimo::Binara { op, maldekstra, dekstra, linio } => {
                 let m = self.taksi(maldekstra)?;
                 let d = self.taksi(dekstra)?;
@@ -561,12 +797,59 @@ impl<W: Write> Interpretilo<W> {
 
             Esprimo::Alvoko { nomo, argumentoj, linio } => {
                 let Some(funkcio) = self.funkcioj.get(nomo).cloned() else {
+                    // Si el usuario no definió una función con ese nombre,
+                    // se busca entre las funciones que trae el lenguaje.
+                    if let Some(rezulto) = self.enkonstruita(nomo, argumentoj, *linio) {
+                        return rezulto;
+                    }
                     if self.klasoj.contains_key(nomo) {
                         return Err(eraro(*linio, format!("'{nomo}' estas klaso; uzu 'nova {nomo}(...)'")));
                     }
                     return Err(eraro(*linio, format!("Nekonata funkcio '{nomo}'")));
                 };
                 self.voki(&funkcio, nomo, argumentoj, *linio, None)
+            }
+
+            // ----- Colecciones -----
+
+            Esprimo::Listo { elementoj, .. } => {
+                let eroj = elementoj.iter().map(|e| self.taksi(e)).collect::<Result<Vec<_>, _>>()?;
+                Ok(Valoro::Listo(Sekvenco::nova(eroj)))
+            }
+
+            Esprimo::Vortaro { paroj, linio } => {
+                let v = VortaroDatumoj::nova();
+                for (k, val) in paroj {
+                    let k = self.taksi(k)?;
+                    let val = self.taksi(val)?;
+                    kolektoj::meti_en_vortaron(&v, &k, val, *linio)?;
+                }
+                Ok(Valoro::Vortaro(v))
+            }
+
+            Esprimo::Opo { elementoj, .. } => {
+                let eroj = elementoj.iter().map(|e| self.taksi(e)).collect::<Result<Vec<_>, _>>()?;
+                Ok(Valoro::Opo(Rc::new(eroj)))
+            }
+
+            Esprimo::Intervalo { komenco, fino, inkluziva, linio } => {
+                match (self.taksi(komenco)?, self.taksi(fino)?) {
+                    (Valoro::Entjero(a), Valoro::Entjero(b)) => {
+                        // a..=b es lo mismo que a..(b+1)
+                        let b = if *inkluziva { b.saturating_add(1) } else { b };
+                        Ok(Valoro::Intervalo(a, b))
+                    }
+                    (a, b) => Err(eraro(
+                        *linio,
+                        format!("Intervalo bezonas entjerojn, sed ricevis {} kaj {}", a.tipo_nomo(), b.tipo_nomo()),
+                    )),
+                }
+            }
+
+            Esprimo::Indeksado { objekto, indekso, linio } => {
+                let kolekto = self.taksi(objekto)?;
+                let indekso = self.taksi(indekso)?;
+                kolektoj::indeksi(&kolekto, &indekso, *linio)
             }
 
             // ----- Objetos -----
@@ -579,7 +862,18 @@ impl<W: Write> Interpretilo<W> {
             },
 
             Esprimo::Atingo { objekto, kampo, linio } => {
-                let objekto = self.objekto_de(objekto, kampo, *linio)?;
+                // `Koloro.Ruĝa`: una variante de elekto sin datos.
+                if let Some(elekto) = self.elekto_nomo(objekto) {
+                    return self.krei_elekton(&elekto, kampo, None, *linio);
+                }
+                let valoro = self.taksi(objekto)?;
+                if !matches!(valoro, Valoro::Objekto(_) | Valoro::Nenio) {
+                    // `l.longo` sin paréntesis: un método de colección usado como campo.
+                    if kolektoj::havas_metodon(&valoro, kampo) {
+                        return Err(eraro(*linio, format!("'{kampo}' estas metodo; voku ĝin per '.{kampo}(...)'")));
+                    }
+                }
+                let objekto = self.objekto_el_valoro(valoro, kampo, *linio)?;
                 let o = objekto.borrow();
                 if let Some(v) = o.kampoj.get(kampo) {
                     return Ok(v.clone());
@@ -591,7 +885,17 @@ impl<W: Write> Interpretilo<W> {
             }
 
             Esprimo::MetodoAlvoko { objekto, metodo, argumentoj, linio } => {
-                let objekto = self.objekto_de(objekto, metodo, *linio)?;
+                // `Formo.Cirklo(2.0)`: una variante de elekto con datos.
+                if let Some(elekto) = self.elekto_nomo(objekto) {
+                    return self.krei_elekton(&elekto, metodo, Some(argumentoj), *linio);
+                }
+                let valoro = self.taksi(objekto)?;
+                // Listas, textos, diccionarios...: métodos que trae el lenguaje.
+                if !matches!(valoro, Valoro::Objekto(_) | Valoro::Nenio) {
+                    let args = argumentoj.iter().map(|a| self.taksi(a)).collect::<Result<Vec<_>, _>>()?;
+                    return kolektoj::voki_metodon(&valoro, metodo, args, *linio);
+                }
+                let objekto = self.objekto_el_valoro(valoro, metodo, *linio)?;
                 let klaso = objekto.borrow().klaso.clone();
                 // Despacho dinámico: se busca desde la clase REAL del objeto.
                 // Si `Hundo` redefine `paroli`, se usa el de `Hundo` aunque la
@@ -647,9 +951,104 @@ impl<W: Write> Interpretilo<W> {
         }
     }
 
+    /// Funciones que vienen con el lenguaje ("enkonstruitaj" = "incorporadas").
+    ///
+    /// - `tipo(x)`  → el nombre del tipo de x como texto: "entjero", "listo<teksto>", "Hundo"...
+    /// - `longo(x)` → cantidad de letras de un texto o de elementos de una colección.
+    /// - `listo(x)`, `aro(x)`, `stako(x)`, `vico(x)` → colección nueva, vacía o
+    ///   con los elementos de algo recorrible (`aro([1, 1, 2])`, `listo("abc")`).
+    /// - `vortaro()` → diccionario vacío (igual que `{}`).
+    ///
+    /// Devuelve `None` si `nomo` no es una función incorporada.
+    /// Una función del usuario con el mismo nombre tiene prioridad sobre estas.
+    fn enkonstruita(&mut self, nomo: &str, argumentoj: &[Esprimo], linio: usize) -> Option<Result<Valoro, Eraro>> {
+        // Cuántos argumentos acepta cada una: (mínimo, máximo).
+        let (min, maks) = match nomo {
+            "tipo" | "longo" => (1, 1),
+            "listo" | "aro" | "stako" | "vico" => (0, 1), // vacía, o desde algo recorrible
+            "vortaro" => (0, 0),
+            _ => return None,
+        };
+        Some((|| {
+            if argumentoj.len() < min || argumentoj.len() > maks {
+                let atendataj = if min == maks { min.to_string() } else { format!("{min} aŭ {maks}") };
+                let vorto = if maks == 1 && min == 1 { "argumenton" } else { "argumentojn" };
+                return Err(eraro(
+                    linio,
+                    format!("Funkcio '{nomo}' atendas {atendataj} {vorto}, sed ricevis {}", argumentoj.len()),
+                ));
+            }
+            let valoroj = argumentoj.iter().map(|a| self.taksi(a)).collect::<Result<Vec<_>, _>>()?;
+            match nomo {
+                "tipo" => Ok(Valoro::Teksto(valoroj[0].tipo_nomo())),
+                "longo" => Ok(Valoro::Entjero(kolektoj::longo(&valoroj[0], linio)?)),
+                "vortaro" => Ok(Valoro::Vortaro(VortaroDatumoj::nova())),
+                speco => kolektoj::krei(speco, valoroj.first(), linio),
+            }
+        })())
+    }
+
+    /// Si la expresión es el nombre de un `elekto` (y no hay una variable
+    /// con ese nombre), lo devuelve. Así `Formo.Cirklo` se reconoce.
+    fn elekto_nomo(&mut self, e: &Esprimo) -> Option<String> {
+        match e {
+            Esprimo::Variablo { nomo, .. } if self.elektoj.contains_key(nomo) && self.trovi_variablon(nomo).is_none() => {
+                Some(nomo.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Crea un valor de elekto: `Koloro.Ruĝa` o `Formo.Cirklo(2.0)`.
+    /// `argumentoj` es `None` si se escribió sin paréntesis.
+    fn krei_elekton(&mut self, elekto: &str, varianto: &str, argumentoj: Option<&[Esprimo]>, linio: usize) -> Result<Valoro, Eraro> {
+        let difino = self.elektoj[elekto].clone();
+        let Some(v) = difino.variantoj.iter().find(|v| v.nomo == varianto) else {
+            let ekzistantaj: Vec<&str> = difino.variantoj.iter().map(|v| v.nomo.as_str()).collect();
+            return Err(eraro(
+                linio,
+                format!("La elekto '{elekto}' ne havas varianton '{varianto}' (ĝi havas: {})", ekzistantaj.join(", ")),
+            ));
+        };
+        // `K.A()` con paréntesis vacíos para una variante sin datos también es un error:
+        // así cada variante se escribe siempre igual.
+        let skribita_kun_krampoj = argumentoj.is_some();
+        let argumentoj = argumentoj.unwrap_or(&[]);
+        if argumentoj.len() != v.kampoj.len() || (v.kampoj.is_empty() && skribita_kun_krampoj) {
+            return Err(eraro(
+                linio,
+                if v.kampoj.is_empty() {
+                    format!("'{elekto}.{varianto}' ne havas datumojn; skribu ĝin sen '()'")
+                } else {
+                    format!(
+                        "'{elekto}.{varianto}' bezonas {} datumo(j)n: {elekto}.{varianto}({})",
+                        v.kampoj.len(),
+                        v.kampoj.iter().map(|t| t.nomo()).collect::<Vec<_>>().join(", ")
+                    )
+                },
+            ));
+        }
+        let mut datumoj = Vec::new();
+        for (a, t) in argumentoj.iter().zip(&v.kampoj) {
+            let valoro = self.taksi(a)?;
+            datumoj.push(kontroli_tipon(valoro, t, linio, &format!("Datumo de '{elekto}.{varianto}'"))?);
+        }
+        Ok(Valoro::Elekto(Rc::new(ElektoValoro {
+            elekto: elekto.to_string(),
+            varianto: varianto.to_string(),
+            datumoj,
+        })))
+    }
+
     /// Evalúa una expresión y exige que sea un objeto (para usar `.kampo` o `.metodo()`).
     fn objekto_de(&mut self, e: &Esprimo, kio: &str, linio: usize) -> Result<Rc<RefCell<Objekto>>, Eraro> {
-        match self.taksi(e)? {
+        let valoro = self.taksi(e)?;
+        self.objekto_el_valoro(valoro, kio, linio)
+    }
+
+    /// Exige que un valor ya calculado sea un objeto.
+    fn objekto_el_valoro(&self, valoro: Valoro, kio: &str, linio: usize) -> Result<Rc<RefCell<Objekto>>, Eraro> {
+        match valoro {
             Valoro::Objekto(o) => Ok(o),
             // El error más común con objetos: usar una variable que vale nenio.
             Valoro::Nenio => Err(eraro(linio, format!("Ne eblas atingi '{kio}' de nenio"))),
@@ -808,6 +1207,10 @@ impl<W: Write> Interpretilo<W> {
                     Ok(()) => {}
                     Err(Interrompo::Redono(v, l)) => return Ok(Some((v, l))),
                     Err(Interrompo::Eraro(e)) => return Err(e),
+                    // El parser ya impide que salgan de una función; solo por seguridad.
+                    Err(Interrompo::Haltu | Interrompo::Daŭrigu) => {
+                        return Err(eraro(linio, "'haltu' kaj 'daŭrigu' nur eblas ene de ciklo"))
+                    }
                 }
             }
             Ok(None)
@@ -856,6 +1259,12 @@ fn binara_operacio(op: Operatoro, m: Valoro, d: Valoro, linio: usize) -> Result<
         // "Aĝo: " + 30 → "Aĝo: 30"
         (Aldono, Teksto(a), _) => Ok(Teksto(format!("{a}{d}"))),
         (Aldono, _, Teksto(b)) => Ok(Teksto(format!("{m}{b}"))),
+
+        // [1, 2] + [3] → [1, 2, 3] (una lista NUEVA; las originales no cambian)
+        (Aldono, Listo(a), Listo(b)) => {
+            let eroj: Vec<Valoro> = a.borrow().eroj.iter().chain(b.borrow().eroj.iter()).cloned().collect();
+            Ok(Listo(Sekvenco::nova(eroj)))
+        }
 
         (Egaleco, _, _) => Ok(Bulea(egalas(&m, &d))),
         (NeEgaleco, _, _) => Ok(Bulea(!egalas(&m, &d))),
@@ -1446,9 +1855,458 @@ mod testoj {
         let e = ruli("presu 1;\nestu a: nombro = 1;").unwrap_err();
         assert_eq!(
             e.mesaĝo,
-            "Nekonata tipo 'nombro'. Uzu entjero, reelo, teksto, bulea, aŭ nomon de klaso aŭ interfaco"
+            "Nekonata tipo 'nombro'. Uzu entjero, reelo, teksto, bulea, kolekton, aŭ nomon de klaso, interfaco aŭ elekto"
         );
         assert_eq!(e.linio, 2);
+    }
+
+    // ---------- Funciones incorporadas ----------
+
+    #[test]
+    fn tipo_funkcio() {
+        let p = r#"
+            klaso Besto { }
+            klaso Hundo etendas Besto { }
+            presu tipo(5);
+            presu tipo(3.14);
+            presu tipo("saluton");
+            presu tipo(vera);
+            presu tipo(nenio);
+            presu tipo(nova Hundo());
+            estu b: Besto = nova Hundo();
+            presu tipo(b);
+            presu tipo(tipo(1));
+        "#;
+        assert_eq!(ruli(p).unwrap(), "entjero\nreelo\nteksto\nbulea\nnenio\nHundo\nHundo\nteksto\n");
+    }
+
+    #[test]
+    fn longo_funkcio() {
+        assert_eq!(ruli(r#"presu longo("saluton");"#).unwrap(), "7\n");
+        assert_eq!(ruli(r#"presu longo("");"#).unwrap(), "0\n");
+        // Cuenta caracteres, no bytes.
+        assert_eq!(ruli(r#"presu longo("ĉu ŝi?");"#).unwrap(), "6\n");
+        assert_eq!(ruli(r#"estu t = "abc"; presu longo(t + t) * 2;"#).unwrap(), "12\n");
+    }
+
+    #[test]
+    fn enkonstruitaj_eraroj() {
+        assert_eq!(eraro_de("presu longo(42);"), "'longo' ne funkcias kun entjero");
+        assert_eq!(eraro_de("presu tipo();"), "Funkcio 'tipo' atendas 1 argumenton, sed ricevis 0");
+        assert_eq!(eraro_de(r#"presu longo("a", "b");"#), "Funkcio 'longo' atendas 1 argumenton, sed ricevis 2");
+    }
+
+    /// Si el usuario define su propia `longo`, se usa la suya.
+    #[test]
+    fn uzanta_funkcio_havas_prioritaton() {
+        assert_eq!(ruli("funkcio longo(x: entjero): entjero { redonu 99; }\npresu longo(1);").unwrap(), "99\n");
+    }
+
+    // ---------- Colecciones ----------
+
+    #[test]
+    fn listoj() {
+        let p = r#"
+            estu l = [3, 1, 2];
+            l.aldoni(5);
+            l[0] = 10;
+            presu l;
+            presu l[0];
+            presu l[-1];
+            presu l[1..3];
+            presu longo(l);
+            presu l.forpreni();
+            l.enmeti(0, 7);
+            presu l;
+            l.ordigi();
+            presu l;
+            l.renversi();
+            presu l.kunigi(" > ");
+            presu l.trovi(2);
+            presu l.trovi(99);
+            presu [1, 2] + [3];
+            presu [1, [2, 3], "a"];
+            presu [];
+        "#;
+        assert_eq!(
+            ruli(p).unwrap(),
+            "[10, 1, 2, 5]\n10\n5\n[1, 2]\n4\n5\n[7, 10, 1, 2]\n[1, 2, 7, 10]\n10 > 7 > 2 > 1\n2\n-1\n[1, 2, 3]\n[1, [2, 3], \"a\"]\n[]\n"
+        );
+    }
+
+    /// Las listas son referencias: dos variables, la misma lista.
+    #[test]
+    fn listoj_estas_referencoj() {
+        assert_eq!(ruli("estu a = [1];\nestu b = a;\nb.aldoni(2);\npresu a;").unwrap(), "[1, 2]\n");
+        // kopio() crea una lista independiente
+        assert_eq!(ruli("estu a = [1];\nestu b = a.kopio();\nb.aldoni(2);\npresu a;").unwrap(), "[1]\n");
+        // == compara el contenido
+        assert_eq!(ruli("presu [1, 2] == [1, 2];\npresu [1] == [2];").unwrap(), "vera\nmalvera\n");
+    }
+
+    #[test]
+    fn tipigitaj_listoj() {
+        assert_eq!(ruli("estu l: listo<entjero> = [1, 2];\nl.aldoni(3);\npresu l;\npresu tipo(l);").unwrap(), "[1, 2, 3]\nlisto<entjero>\n");
+        assert_eq!(
+            eraro_de("estu l: listo<entjero> = [1];\nl.aldoni(\"du\");"),
+            "Tiu listo akceptas nur entjero, sed ricevis valoron de tipo teksto"
+        );
+        assert_eq!(
+            eraro_de("estu l: listo<entjero> = [1, \"du\"];"),
+            "La variablo 'l' devas esti de tipo listo<entjero>, sed ricevis valoron de tipo listo"
+        );
+        assert_eq!(eraro_de("estu l: listo<entjero> = [1];\nl[0] = vera;"), "Tiu listo akceptas nur entjero, sed ricevis valoron de tipo bulea");
+        // entjero → reelo se convierte
+        assert_eq!(ruli("estu l: listo<reelo> = [1, 2];\npresu l;").unwrap(), "[1.0, 2.0]\n");
+        // parámetros con tipo de colección
+        assert_eq!(
+            ruli("funkcio sumo(l: listo<entjero>): entjero { estu s = 0; por x en l { s = s + x; } redonu s; }\npresu sumo([1, 2, 3]);").unwrap(),
+            "6\n"
+        );
+    }
+
+    #[test]
+    fn vortaroj() {
+        let p = r#"
+            estu aĝoj = {"Diego": 30, "Ana": 25};
+            aĝoj["Juan"] = 40;
+            aĝoj["Ana"] = 26;
+            presu aĝoj;
+            presu aĝoj["Diego"];
+            presu "Ana" en aĝoj;
+            presu "Pedro" en aĝoj;
+            presu aĝoj.akiri("Pedro", 0);
+            presu aĝoj.forigi("Juan");
+            presu aĝoj.ŝlosiloj();
+            presu aĝoj.valoroj();
+            presu longo(aĝoj);
+            por nomo, aĝo en aĝoj { presu nomo + "=" + aĝo; }
+            por nomo en aĝoj { presu nomo; }
+            estu v: vortaro<teksto, entjero> = {};
+            v["x"] = 1;
+            presu v;
+            presu {(1, 2): "a"}[(1, 2)];
+        "#;
+        assert_eq!(
+            ruli(p).unwrap(),
+            "{\"Diego\": 30, \"Ana\": 26, \"Juan\": 40}\n30\nvera\nmalvera\n0\n40\n[\"Diego\", \"Ana\"]\n[30, 26]\n2\nDiego=30\nAna=26\nDiego\nAna\n{\"x\": 1}\na\n"
+        );
+        assert_eq!(
+            eraro_de("estu v = {\"a\": 1};\npresu v[\"b\"];"),
+            "La ŝlosilo \"b\" ne ekzistas en la vortaro; uzu '.havas()' aŭ '.akiri(ŝlosilo, defaŭlto)'"
+        );
+        assert_eq!(eraro_de("estu v = {[1]: 2};"), "listo ne povas esti ŝlosilo de vortaro; uzu entjeron, tekston, bulean aŭ opon de tiuj");
+        assert_eq!(eraro_de("estu v: vortaro<teksto, entjero> = {};\nv[1] = 2;"), "La ŝlosiloj de tiu vortaro estas teksto, sed ricevis entjero");
+        assert_eq!(eraro_de("estu v: vortaro<reelo, entjero> = {};"), "reelo ne povas esti ŝlosilo de vortaro; uzu entjero, teksto, bulea, opo aŭ elekto");
+    }
+
+    #[test]
+    fn aroj() {
+        let p = r#"
+            estu a = aro([1, 2, 2, 3, 1]);
+            presu a;
+            presu a.aldoni(4);
+            presu a.aldoni(1);
+            presu 2 en a;
+            presu a.forigi(2);
+            presu a;
+            estu b = aro([3, 4, 5]);
+            presu a.unio(b);
+            presu a.komunaĵo(b);
+            presu a.diferenco(b);
+            presu aro("abrakadabra");
+            presu aro([1, 2]) == aro([2, 1]);
+        "#;
+        assert_eq!(
+            ruli(p).unwrap(),
+            "aro{1, 2, 3}\nvera\nmalvera\nvera\nvera\naro{1, 3, 4}\naro{1, 3, 4, 5}\naro{3, 4}\naro{1}\naro{\"a\", \"b\", \"r\", \"k\", \"d\"}\nvera\n"
+        );
+    }
+
+    #[test]
+    fn opoj() {
+        let p = r#"
+            funkcio dividi(a: entjero, b: entjero): opo<entjero, entjero> { redonu (a / b, a % b); }
+            estu r = dividi(17, 5);
+            presu r;
+            presu r[0];
+            presu r[1];
+            presu (1,);
+            presu ();
+            presu (1, "a") == (1, "a");
+            presu tipo(r);
+        "#;
+        assert_eq!(ruli(p).unwrap(), "(3, 2)\n3\n2\n(1,)\n()\nvera\nopo\n");
+        assert_eq!(eraro_de("estu o = (1, 2);\no[0] = 5;"), "Opoj ne ŝanĝeblas; kreu novan opon");
+        assert_eq!(
+            eraro_de(r#"estu o: opo<entjero, teksto> = (1, 2);"#),
+            "La variablo 'o' devas esti de tipo opo<entjero, teksto>, sed ricevis valoron de tipo opo"
+        );
+    }
+
+    #[test]
+    fn stakoj_kaj_vicoj() {
+        let p = r#"
+            estu s: stako<teksto> = stako();
+            s.puŝi("a"); s.puŝi("b"); s.puŝi("c");
+            presu s;
+            presu s.supro();
+            presu s.forpreni();
+            presu s.forpreni();
+            presu s.longo();
+            estu v = vico([1, 2]);
+            v.envicigi(3);
+            presu v;
+            presu v.elvicigi();
+            presu v.unua();
+            presu v.malplena();
+        "#;
+        assert_eq!(ruli(p).unwrap(), "stako[\"a\", \"b\", \"c\"]\nc\nc\nb\n1\nvico[1, 2, 3]\n1\n2\nmalvera\n");
+        assert_eq!(eraro_de("estu s = stako();\ns.forpreni();"), "La stako estas malplena");
+        assert_eq!(eraro_de("estu v = vico();\nv.elvicigi();"), "La vico estas malplena");
+        assert_eq!(eraro_de("estu s: stako<entjero> = stako();\ns.puŝi(\"a\");"), "Tiu stako akceptas nur entjero, sed ricevis valoron de tipo teksto");
+        assert_eq!(eraro_de("estu s = stako([1]);\npresu s[0];"), "Stakoj ne havas indeksojn; uzu '.supro()' por vidi la supran eron");
+        assert_eq!(eraro_de("estu s = stako();\ns.aldoni(1);"), "stako ne havas metodon 'aldoni'");
+    }
+
+    #[test]
+    fn intervaloj_kaj_por() {
+        let p = r#"
+            estu sumo = 0;
+            por i en 1..=10 { sumo = sumo + i; }
+            presu sumo;
+            por i en 0..3 { presu i; }
+            presu 0..5;
+            presu longo(0..5);
+            presu 3 en 0..5;
+            presu 5 en 0..5;
+            presu listo(0..4);
+            por i, x en ["a", "b"] { presu i + ":" + x; }
+            por c en "ĉu" { presu c; }
+        "#;
+        assert_eq!(ruli(p).unwrap(), "55\n0\n1\n2\n0..5\n5\nvera\nmalvera\n[0, 1, 2, 3]\n0:a\n1:b\nĉ\nu\n");
+        assert_eq!(eraro_de("por x en 5 { }"), "Ne eblas trairi entjero per 'por'");
+        assert_eq!(eraro_de("presu 1..\"a\";"), "Intervalo bezonas entjerojn, sed ricevis entjero kaj teksto");
+    }
+
+    /// La variable del `por` solo existe adentro, y modificar la lista
+    /// dentro del ciclo no lo rompe.
+    #[test]
+    fn por_amplekso() {
+        assert_eq!(eraro_de("por x en [1] { }\npresu x;"), "Nedeklarita variablo 'x'");
+        assert_eq!(ruli("estu l = [1, 2];\npor x en l { l.aldoni(x); }\npresu l;").unwrap(), "[1, 2, 1, 2]\n");
+    }
+
+    #[test]
+    fn tekstoj_kiel_sekvencoj() {
+        let p = r#"
+            estu t = "Esperanto";
+            presu t[0];
+            presu t[-1];
+            presu t[0..4];
+            presu t[4..];
+        "#;
+        assert_eq!(ruli(p).unwrap(), "E\no\nEspe\nranto\n");
+        assert_eq!(ruli(r#"presu "Esperanto"[..3];"#).unwrap(), "Esp\n");
+        assert_eq!(ruli("presu [1, 2, 3][1..];\npresu [1, 2, 3][..];\npresu [1, 2, 3][-2..];").unwrap(), "[2, 3]\n[1, 2, 3]\n[2, 3]\n");
+        assert_eq!(ruli(r#"presu "ĉiuj"[0];"#).unwrap(), "ĉ\n");
+        assert_eq!(ruli(r#"presu "abc"[1..100];"#).unwrap(), "bc\n");
+        assert_eq!(ruli(r#"presu "Saluton mondo".dividi(" ");"#).unwrap(), "[\"Saluton\", \"mondo\"]\n");
+        assert_eq!(ruli(r#"presu "abc".majuskloj() + "XY".minuskloj();"#).unwrap(), "ABCxy\n");
+        assert_eq!(ruli(r#"presu "  a  ".senspacigi() + "|";"#).unwrap(), "a|\n");
+        assert_eq!(ruli(r#"presu "mondo" en "saluton mondo";"#).unwrap(), "vera\n");
+        assert_eq!(ruli(r#"presu "a-b-c".anstataŭigi("-", "+");"#).unwrap(), "a+b+c\n");
+        assert_eq!(ruli(r#"presu "ĉu ŝi".trovi("ŝi");"#).unwrap(), "3\n");
+        assert_eq!(eraro_de(r#"estu t = "abc"; t[0] = "x";"#), "Tekstoj ne ŝanĝeblas; kreu novan tekston (ekz. per '+' aŭ '[a..b]')");
+        assert_eq!(eraro_de(r#"presu "abc"[5];"#), "Indekso 5 estas ekster la limoj (longo 3)");
+    }
+
+    #[test]
+    fn metodo_sen_krampoj() {
+        assert_eq!(eraro_de("estu l = [1];\npresu l.forpreni;"), "'forpreni' estas metodo; voku ĝin per '.forpreni(...)'");
+        // y la lista NO perdió su elemento al averiguarlo
+        assert_eq!(ruli("estu l = [1];\nestu x = 0;\nse vera { }\npresu l;").unwrap(), "[1]\n");
+    }
+
+    // ---------- elekto y kongruu ----------
+
+    const FORMOJ: &str = r#"
+        elekto Formo { Cirklo(reelo), Rektangulo(reelo, reelo), Punkto }
+        funkcio areo(f: Formo): reelo {
+            kongruu f {
+                Formo.Cirklo(r) => { redonu 3.0 * r * r; }
+                Formo.Rektangulo(l, a) => { redonu l * a; }
+                Formo.Punkto => { redonu 0.0; }
+            }
+        }
+    "#;
+
+    #[test]
+    fn elekto_kaj_kongruu() {
+        let p = format!(
+            "{FORMOJ}\n{}",
+            r#"
+            presu areo(Formo.Cirklo(2));
+            presu areo(Formo.Rektangulo(3, 4));
+            presu areo(Formo.Punkto);
+            estu f = Formo.Rektangulo(1, 2);
+            presu f;
+            presu tipo(f);
+            presu f == Formo.Rektangulo(1.0, 2.0);
+            presu Formo.Punkto == Formo.Punkto;
+            "#
+        );
+        assert_eq!(ruli(&p).unwrap(), "12.0\n12.0\n0.0\nFormo.Rektangulo(1.0, 2.0)\nFormo\nvera\nvera\n");
+    }
+
+    #[test]
+    fn kongruu_kun_valoroj() {
+        let p = r#"
+            funkcio nomo(n: entjero): teksto {
+                kongruu n {
+                    1 => { redonu "unu"; }
+                    2 => { redonu "du"; }
+                    alie => { redonu "multe"; }
+                }
+            }
+            presu nomo(1);
+            presu nomo(2);
+            presu nomo(9);
+            kongruu "b" { "a" => { presu "A"; } "b" => { presu "B"; } alie => { } }
+        "#;
+        assert_eq!(ruli(p).unwrap(), "unu\ndu\nmulte\nB\n");
+    }
+
+    #[test]
+    fn elektaj_eraroj() {
+        // falta un caso y no hay `alie`: error ANTES de ejecutar
+        let p = "elekto K { Ruĝa, Verda, Blua }\npresu 1;\nkongruu K.Ruĝa { K.Ruĝa => { } }";
+        assert_eq!(eraro_de(p), "'kongruu' ne kovras ĉiujn variantojn de 'K': mankas Verda, Blua. Aldonu ilin aŭ 'alie'");
+        assert_eq!(eraro_de("elekto K { A }\nestu k = K.B;"), "La elekto 'K' ne havas varianton 'B' (ĝi havas: A)");
+        assert_eq!(eraro_de("elekto K { A(entjero) }\nestu k = K.A;"), "'K.A' bezonas 1 datumo(j)n: K.A(entjero)");
+        assert_eq!(eraro_de("elekto K { A }\nestu k = K.A();"), "'K.A' ne havas datumojn; skribu ĝin sen '()'");
+        assert_eq!(eraro_de("elekto K { A(entjero) }\nestu k = K.A(\"x\");"), "Datumo de 'K.A' devas esti de tipo entjero, sed ricevis valoron de tipo teksto");
+        assert_eq!(
+            eraro_de("elekto K { A(entjero) }\nkongruu K.A(1) { K.A(x, y) => { } }"),
+            "'K.A' havas 1 datumo(j)n, sed la ŝablono donas 2 nomo(j)n"
+        );
+        assert_eq!(eraro_de("kongruu 5 { 1 => { } }"), "Neniu kazo de 'kongruu' kongruas kun la valoro 5; aldonu 'alie'");
+        assert_eq!(eraro_de("elekto K { A }\nestu x: K = 5;"), "La variablo 'x' devas esti de tipo K, sed ricevis valoron de tipo entjero");
+    }
+
+    /// `_` ignora un dato; los nombres del caso solo existen dentro del caso.
+    #[test]
+    fn kongruu_ligoj() {
+        let p = "elekto P { Punkto(entjero, entjero) }\nkongruu P.Punkto(3, 4) { P.Punkto(_, y) => { presu y; } }";
+        assert_eq!(ruli(p).unwrap(), "4\n");
+    }
+
+    /// Elektos dentro de colecciones, y como claves.
+    #[test]
+    fn elektoj_en_kolektoj() {
+        let p = r#"
+            elekto Koloro { Ruĝa, Verda }
+            estu nombroj = {Koloro.Ruĝa: 2};
+            nombroj[Koloro.Verda] = 5;
+            presu nombroj;
+            estu l: listo<Koloro> = [Koloro.Ruĝa];
+            presu l;
+        "#;
+        assert_eq!(ruli(p).unwrap(), "{Koloro.Ruĝa: 2, Koloro.Verda: 5}\n[Koloro.Ruĝa]\n");
+    }
+
+    /// Objetos dentro de colecciones y colecciones como campos.
+    #[test]
+    fn objektoj_kaj_kolektoj() {
+        let p = r#"
+            klaso Klaso {
+                lernantoj: listo<teksto>;
+                funkcio aldoni(nomo: teksto) { mem.lernantoj.aldoni(nomo); }
+            }
+            estu k = nova Klaso();
+            k.aldoni("Ana");
+            k.aldoni("Bo");
+            presu k.lernantoj;
+            presu k;
+            presu [k][0].lernantoj[1];
+        "#;
+        assert_eq!(ruli(p).unwrap(), "[\"Ana\", \"Bo\"]\nKlaso { lernantoj: [\"Ana\", \"Bo\"] }\nBo\n");
+    }
+
+    // ---------- haltu y daŭrigu ----------
+
+    #[test]
+    fn haltu_kaj_daŭrigu() {
+        let p = r#"
+            // haltu en dum
+            estu i = 0;
+            dum vera {
+                i = i + 1;
+                se i == 3 { haltu; }
+            }
+            presu i;
+
+            // daŭrigu en por: solo los pares
+            por n en 1..=6 {
+                se n % 2 == 1 { daŭrigu; }
+                presu n;
+            }
+
+            // haltu en por: buscar el primero que empieza con B
+            estu trovita = "";
+            por nomo en ["Ana", "Bo", "Ĉe"] {
+                se nomo.komenciĝas_per("B") {
+                    trovita = nomo;
+                    haltu;
+                }
+            }
+            presu trovita;
+        "#;
+        assert_eq!(ruli(p).unwrap(), "3\n2\n4\n6\nBo\n");
+    }
+
+    /// `haltu` corta solo el ciclo más cercano, no el de afuera.
+    #[test]
+    fn haltu_en_nestitaj_cikloj() {
+        let p = r#"
+            por i en 0..3 {
+                por j en 0..3 {
+                    se j == 1 { haltu; }
+                    presu i + "," + j;
+                }
+            }
+        "#;
+        assert_eq!(ruli(p).unwrap(), "0,0
+1,0
+2,0
+");
+    }
+
+    /// `daŭrigu` en un `dum` vuelve a evaluar la condición (no se queda colgado).
+    #[test]
+    fn daŭrigu_en_dum() {
+        let p = "estu i = 0;
+estu s = 0;
+dum i < 5 { i = i + 1; se i == 2 { daŭrigu; } s = s + i; }
+presu s;";
+        assert_eq!(ruli(p).unwrap(), "13
+");
+    }
+
+    /// `redonu` dentro de un ciclo sigue saliendo de la función entera.
+    #[test]
+    fn redonu_tra_cikloj() {
+        let p = "funkcio f(): entjero { por i en 0..10 { dum vera { redonu i + 100; } } redonu 0; }
+presu f();";
+        assert_eq!(ruli(p).unwrap(), "100
+");
+    }
+
+    /// Las variables del bloque se limpian también al salir con haltu.
+    #[test]
+    fn haltu_purigas_medion() {
+        assert_eq!(eraro_de("dum vera { estu interna = 1; haltu; }
+presu interna;"), "Nedeklarita variablo 'interna'");
     }
 
     #[test]

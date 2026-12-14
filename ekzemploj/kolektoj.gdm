@@ -1,0 +1,138 @@
+#!/usr/bin/env gdm
+// kolektoj.gdm — Listas, diccionarios, conjuntos, tuplas, pilas, colas,
+// rangos, textos como secuencias, enums y kongruu.
+
+presu "=== listo (lista) ===";
+estu notoj: listo<entjero> = [7, 9, 4];
+notoj.aldoni(10);
+notoj[0] = 8;
+presu notoj;                       // [8, 9, 4, 10]
+presu "unua: " + notoj[0] + ", lasta: " + notoj[-1];
+presu "parto: " + notoj[1..3];     // [9, 4]
+notoj.ordigi();
+presu "ordigitaj: " + notoj;
+
+estu sumo = 0;
+por n en notoj {
+    sumo = sumo + n;
+}
+presu "mezumo: " + sumo / longo(notoj);
+
+por i, n en notoj {
+    presu "  " + i + ") " + n;
+}
+
+presu "=== vortaro (diccionario) ===";
+estu ĉefurboj = {"Argentino": "Bonaero", "Japanio": "Tokio"};
+ĉefurboj["Francio"] = "Parizo";
+presu ĉefurboj;
+presu ĉefurboj["Japanio"];
+presu "Brazilo" en ĉefurboj;
+presu ĉefurboj.akiri("Brazilo", "nekonata");
+por lando, urbo en ĉefurboj {
+    presu "  " + lando + " → " + urbo;
+}
+
+// Contar palabras: el uso clásico de un diccionario.
+estu frazo = "la hundo kaj la kato kaj la birdo";
+estu nombroj: vortaro<teksto, entjero> = {};
+por vorto en frazo.dividi(" ") {
+    nombroj[vorto] = nombroj.akiri(vorto, 0) + 1;
+}
+presu nombroj;
+
+presu "=== aro (conjunto) ===";
+estu literoj = aro("esperanto");
+presu literoj;                     // sin repetidas
+estu vokaloj = aro("aeiou");
+presu "vokaloj: " + literoj.komunaĵo(vokaloj);
+
+presu "=== opo (tupla) ===";
+funkcio min_maks(l: listo<entjero>): opo<entjero, entjero> {
+    estu min = l[0];
+    estu maks = l[0];
+    por x en l {
+        se x < min { min = x; }
+        se x > maks { maks = x; }
+    }
+    redonu (min, maks);
+}
+estu rezulto = min_maks([5, 3, 9, 1, 7]);
+presu rezulto;
+presu "min " + rezulto[0] + ", maks " + rezulto[1];
+
+presu "=== stako (pila) ===";
+// ¿Los paréntesis están balanceados?
+funkcio ekvilibrita(t: teksto): bulea {
+    estu s: stako<teksto> = stako();
+    por c en t {
+        se c == "(" {
+            s.puŝi(c);
+        } alie se c == ")" {
+            se s.malplena() { redonu malvera; }
+            s.forpreni();
+        }
+    }
+    redonu s.malplena();
+}
+presu ekvilibrita("(a (b) c)");
+presu ekvilibrita("(a (b c)");
+
+presu "=== vico (cola) ===";
+estu atendantoj = vico(["Ana", "Bo"]);
+atendantoj.envicigi("Ĉe");
+dum ne atendantoj.malplena() {
+    presu "  servata: " + atendantoj.elvicigi();
+}
+
+presu "=== teksto kiel sekvenco ===";
+estu vorto = "Esperanto";
+presu vorto[0] + " ... " + vorto[-1];
+presu vorto[0..5];
+estu inversa = "";
+por c en vorto {
+    inversa = c + inversa;
+}
+presu inversa;
+
+presu "=== elekto + kongruu ===";
+elekto Formo {
+    Cirklo(reelo),
+    Rektangulo(reelo, reelo),
+    Punkto,
+}
+
+funkcio areo(f: Formo): reelo {
+    kongruu f {
+        Formo.Cirklo(r) => { redonu 3.14159 * r * r; }
+        Formo.Rektangulo(l, a) => { redonu l * a; }
+        Formo.Punkto => { redonu 0.0; }
+    }
+}
+
+estu formoj: listo<Formo> = [Formo.Cirklo(1), Formo.Rektangulo(2, 3), Formo.Punkto];
+por f en formoj {
+    presu f + " → areo " + areo(f);
+}
+
+presu "=== haltu kaj daŭrigu ===";
+// daŭrigu: saltar a la próxima vuelta. Acá, saltear los múltiplos de 3.
+por n en 1..=10 {
+    se n % 3 == 0 { daŭrigu; }
+    presu "  " + n;
+}
+
+// haltu: salir del ciclo. Acá, el primer número primo mayor que 20.
+estu kandidato = 21;
+dum vera {
+    estu primo = vera;
+    por d en 2..kandidato {
+        se kandidato % d == 0 {
+            primo = malvera;
+            haltu;              // ya sabemos que no es primo
+        }
+    }
+    se primo { haltu; }
+    kandidato = kandidato + 1;
+}
+presu "unua primo post 20: " + kandidato;

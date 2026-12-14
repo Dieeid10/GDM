@@ -27,7 +27,8 @@
 //   aŭ       → kaj     ( ("aŭ" | "||") kaj )*
 //   kaj      → egaleco ( ("kaj" | "&&") egaleco )*
 //   egaleco  → komparo ( ("==" | "!=") komparo )*
-//   komparo  → termo   ( ("<" | "<=" | ">" | ">=") termo )*
+//   komparo  → intervalo ( ("<" | "<=" | ">" | ">=" | "en") intervalo )*
+//   intervalo → termo  ( (".." | "..=") termo )?
 //   termo    → faktoro ( ("+" | "-") faktoro )*
 //   faktoro  → unara   ( ("*" | "/" | "%") unara )*
 //   unara    → ("ne" | "!" | "-") unara | postfiksa
@@ -49,6 +50,8 @@
 //   dum      → "dum" esprimo bloko
 //   funkcio  → "funkcio" NOMO "(" (NOMO ":" TIPO ("," NOMO ":" TIPO)*)? ")" (":" TIPO)? bloko
 //   redonu   → "redonu" esprimo? ";"           (solo dentro de una funkcio)
+//   haltu    → "haltu" ";"                      (solo dentro de dum/por)
+//   daŭrigu  → "daŭrigu" ";"                    (solo dentro de dum/por)
 //   bloko    → "{" ordono* "}"
 //   TIPO     → entjero | reelo | teksto | bulea | NOMO (de klaso aŭ interfaco)
 //
@@ -65,6 +68,24 @@
 //   primara  += "nova" NOMO "(" argumentoj? ")" | "mem"
 //             | "patro" "(" argumentoj? ")" | "patro" "." NOMO "(" argumentoj? ")"
 //   asigno   += esprimo "." NOMO "=" esprimo ";"
+//
+// ---------- Colecciones, por, elekto y kongruu ----------
+//
+//   por       → "por" NOMO ("," NOMO)? "en" esprimo bloko
+//   elekto    → "elekto" NOMO "{" varianto ("," varianto)* ","? "}"
+//   varianto  → NOMO ("(" TIPO ("," TIPO)* ")")?
+//   kongruu   → "kongruu" esprimo "{" (ŝablono "=>" bloko)* "}"
+//   ŝablono   → NOMO "." NOMO ("(" NOMO ("," NOMO)* ")")?  |  literal  |  "alie"
+//   asigno   += esprimo "[" esprimo "]" "=" esprimo ";"
+//   TIPO     += listo<T> | vortaro<K, V> | aro<T> | opo<A, B...> | stako<T> | vico<T> | intervalo
+//
+//   En expresiones (de menor a mayor precedencia, entre egaleco y termo):
+//   komparo   → intervalo (("<" | "<=" | ">" | ">=" | "en") intervalo)*
+//   intervalo → termo ((".." | "..=") termo)?
+//   postfiksa → primara ("." NOMO ("(" argumentoj? ")")? | "[" esprimo "]")*
+//   primara  += "[" (esprimo ("," esprimo)* ","?)? "]"                  listo
+//             | "{" (esprimo ":" esprimo ("," esprimo ":" esprimo)* ","?)? "}"   vortaro
+//             | "(" ")" | "(" esprimo "," (esprimo ("," esprimo)*)? ")"        opo
 
 use crate::ast::*;
 use crate::eraro::Eraro;
@@ -85,6 +106,10 @@ pub struct Sintaksanalizilo {
     /// Si es 0, `redonu` está fuera de una función y es un error.
     /// "funkcia profundo" = "profundidad de funciones".
     funkcia_profundo: usize,
+    /// Cuántos `dum`/`por` abiertos hay alrededor: `haltu` y `daŭrigu` solo valen adentro.
+    /// Se vuelve a 0 al entrar a una función: un `haltu` dentro de una función
+    /// no puede cortar un ciclo de AFUERA de la función.
+    cikla_profundo: usize,
     /// Cuántas clases abiertas hay alrededor: `mem` y `patro` solo valen adentro.
     klasa_profundo: usize,
     /// Si estamos dentro de un `konstruilo`: solo ahí vale `patro(...)`.
@@ -116,6 +141,7 @@ impl Sintaksanalizilo {
             nuna: 0,
             eraroj: Vec::new(),
             funkcia_profundo: 0,
+            cikla_profundo: 0,
             klasa_profundo: 0,
             en_konstruilo: false,
             bloka_profundo: 0,
@@ -184,6 +210,11 @@ impl Sintaksanalizilo {
                 | TokenTipo::Klaso
                 | TokenTipo::Interfaco
                 | TokenTipo::Konstruilo
+                | TokenTipo::Elekto
+                | TokenTipo::Por
+                | TokenTipo::Kongruu
+                | TokenTipo::Haltu
+                | TokenTipo::Daŭrigu
                 | TokenTipo::DekstraVinkto => return,
                 TokenTipo::MaldekstraVinkto => {
                     self.transsalti_blokon();
@@ -227,6 +258,10 @@ impl Sintaksanalizilo {
             TokenTipo::Redonu => self.redonu(),
             TokenTipo::Klaso => self.klaso(),
             TokenTipo::Interfaco => self.interfaco(),
+            TokenTipo::Elekto => self.elekto(),
+            TokenTipo::Por => self.por(),
+            TokenTipo::Kongruu => self.kongruu(),
+            TokenTipo::Haltu | TokenTipo::Daŭrigu => self.haltu_aŭ_daŭrigu(),
             _ => self.asigno_aŭ_esprimo(),
         }
     }
@@ -274,8 +309,35 @@ impl Sintaksanalizilo {
     fn dum(&mut self) -> Result<Ordono, Eraro> {
         let linio = self.antaŭeniri().linio; // "dum"
         let kondiĉo = self.esprimo()?;
-        let korpo = self.bloko()?;
+        let korpo = self.cikla_bloko()?;
         Ok(Ordono::Dum { kondiĉo, korpo, linio })
+    }
+
+    /// El cuerpo de un `dum` o `por`: un bloque donde valen `haltu` y `daŭrigu`.
+    fn cikla_bloko(&mut self) -> Result<Vec<Ordono>, Eraro> {
+        self.cikla_profundo += 1;
+        let korpo = self.bloko();
+        self.cikla_profundo -= 1;
+        korpo
+    }
+
+    /// `haltu;` o `daŭrigu;`
+    fn haltu_aŭ_daŭrigu(&mut self) -> Result<Ordono, Eraro> {
+        let token = self.antaŭeniri();
+        let vorto = if token.tipo == TokenTipo::Haltu { "haltu" } else { "daŭrigu" };
+        if self.cikla_profundo == 0 {
+            return Err(Eraro {
+                linio: token.linio,
+                // "nur eblas ene de ciklo" = "solo se puede dentro de un ciclo"
+                mesaĝo: format!("'{vorto}' nur eblas ene de ciklo ('dum' aŭ 'por')"),
+            });
+        }
+        self.punktokomo()?;
+        Ok(if token.tipo == TokenTipo::Haltu {
+            Ordono::Haltu { linio: token.linio }
+        } else {
+            Ordono::Daŭrigu { linio: token.linio }
+        })
     }
 
     /// `funkcio nomo(a: entjero, b: teksto): entjero { ... }`
@@ -292,9 +354,12 @@ impl Sintaksanalizilo {
     /// Se usa igual para funciones sueltas y para métodos de una clase.
     fn metodo(&mut self, linio: usize) -> Result<Metodo, Eraro> {
         let (nomo, parametroj, redonas) = self.kapo()?;
-        // Mientras se lee el cuerpo, `redonu` está permitido.
+        // Mientras se lee el cuerpo, `redonu` está permitido, y los ciclos
+        // de afuera no cuentan para `haltu`/`daŭrigu`.
         self.funkcia_profundo += 1;
+        let ekstera_cikla = std::mem::replace(&mut self.cikla_profundo, 0);
         let korpo = self.bloko();
+        self.cikla_profundo = ekstera_cikla;
         self.funkcia_profundo -= 1;
         Ok(Metodo { nomo, parametroj, korpo: korpo?, redonas, linio })
     }
@@ -397,7 +462,9 @@ impl Sintaksanalizilo {
                 let parametroj = self.parametroj("konstruilo")?;
                 self.funkcia_profundo += 1;
                 self.en_konstruilo = true;
+                let ekstera_cikla = std::mem::replace(&mut self.cikla_profundo, 0);
                 let korpo = self.bloko();
+                self.cikla_profundo = ekstera_cikla;
                 self.en_konstruilo = false;
                 self.funkcia_profundo -= 1;
                 Ok(Membro::Konstruilo(Metodo {
@@ -498,10 +565,14 @@ impl Sintaksanalizilo {
                 Esprimo::Atingo { objekto, kampo, .. } => {
                     Ok(Ordono::KampoAsigno { objekto: *objekto, kampo, esprimo: valoro, linio })
                 }
+                Esprimo::Indeksado { objekto, indekso, .. } => {
+                    Ok(Ordono::IndeksAsigno { objekto: *objekto, indekso: *indekso, esprimo: valoro, linio })
+                }
                 _ => Err(Eraro {
                     linio,
-                    // "Oni povas valorizi nur variablon aŭ kampon" = "Solo se puede asignar a una variable o campo"
-                    mesaĝo: "Oni povas valorizi nur variablon aŭ kampon (maldekstre de '=')".into(),
+                    // "Oni povas valorizi nur variablon, kampon aŭ indekson" =
+                    // "Solo se puede asignar a una variable, un campo o un índice"
+                    mesaĝo: "Oni povas valorizi nur variablon, kampon aŭ indekson (maldekstre de '=')".into(),
                 }),
             };
         }
@@ -532,6 +603,144 @@ impl Sintaksanalizilo {
         Ok(ordonoj)
     }
 
+    /// Lo que va entre `[ ]` al indexar. Además de un índice o un rango
+    /// completo, acepta cortes ABIERTOS:
+    ///   l[2..]   → desde la posición 2 hasta el final
+    ///   l[..3]   → desde el principio hasta antes de la 3
+    ///   l[..]    → todo (una copia)
+    /// Un extremo que falta se completa con 0 o con "hasta el final".
+    fn indekso(&mut self, linio: usize) -> Result<Esprimo, Eraro> {
+        let ĝis_la_fino = || Box::new(Esprimo::Entjero(i64::MAX));
+        // [..x] o [..]
+        if self.kongruas(TokenTipo::Punktoj) {
+            let fino = if self.rigardi().tipo == TokenTipo::DekstraKvadrata { ĝis_la_fino() } else { Box::new(self.termo()?) };
+            return Ok(Esprimo::Intervalo { komenco: Box::new(Esprimo::Entjero(0)), fino, inkluziva: false, linio });
+        }
+        // [x], [a..b] o [x..] (este último lo resuelve `intervalo`)
+        self.esprimo()
+    }
+
+    /// Expresiones separadas por coma hasta `fino` (se permite una coma final).
+    /// El símbolo de apertura ya fue consumido.
+    fn listo_de_esprimoj(&mut self, fino: TokenTipo, mesaĝo: &str) -> Result<Vec<Esprimo>, Eraro> {
+        let mut elementoj = Vec::new();
+        while self.rigardi().tipo != fino {
+            elementoj.push(self.esprimo()?);
+            if !self.kongruas(TokenTipo::Komo) {
+                break;
+            }
+        }
+        self.konsumi(fino, mesaĝo)?;
+        Ok(elementoj)
+    }
+
+    // ---------- por, elekto, kongruu ----------
+
+    /// `por x en kolekto { }` o `por i, x en kolekto { }`.
+    fn por(&mut self) -> Result<Ordono, Eraro> {
+        let linio = self.antaŭeniri().linio; // "por"
+        let mut variabloj = vec![self.nomo("Atendis nomon de variablo post 'por'")?];
+        if self.kongruas(TokenTipo::Komo) {
+            variabloj.push(self.nomo("Atendis duan nomon de variablo post ','")?);
+        }
+        self.konsumi(TokenTipo::En, "Mankas 'en' en 'por' (ekz. 'por x en listo')")?;
+        let kolekto = self.esprimo()?;
+        let korpo = self.cikla_bloko()?;
+        Ok(Ordono::Por { variabloj, kolekto, korpo, linio })
+    }
+
+    /// `elekto Formo { Cirklo(reelo), Kvadrato(reelo), Punkto }`
+    fn elekto(&mut self) -> Result<Ordono, Eraro> {
+        let linio = self.antaŭeniri().linio; // "elekto"
+        if self.bloka_profundo > 0 {
+            return Err(Eraro { linio, mesaĝo: "'elekto' nur eblas ekster ĉiuj blokoj".into() });
+        }
+        let nomo = self.nomo("Atendis nomon post 'elekto'")?;
+        self.konsumi(TokenTipo::MaldekstraVinkto, &format!("Mankas '{{' post 'elekto {nomo}'"))?;
+        let mut variantoj = Vec::new();
+        while self.rigardi().tipo != TokenTipo::DekstraVinkto {
+            let v_linio = self.rigardi().linio;
+            let v_nomo = self.nomo("Atendis nomon de varianto")?;
+            let mut kampoj = Vec::new();
+            if self.kongruas(TokenTipo::MaldekstraKrampo) {
+                loop {
+                    kampoj.push(self.tipo()?);
+                    if !self.kongruas(TokenTipo::Komo) {
+                        break;
+                    }
+                }
+                self.konsumi(TokenTipo::DekstraKrampo, &format!("Mankas ')' post la tipoj de '{v_nomo}'"))?;
+            }
+            variantoj.push(Varianto { nomo: v_nomo, kampoj, linio: v_linio });
+            if !self.kongruas(TokenTipo::Komo) {
+                break;
+            }
+        }
+        self.konsumi(TokenTipo::DekstraVinkto, &format!("Mankas '}}' por fermi 'elekto {nomo}'"))?;
+        if variantoj.is_empty() {
+            return Err(Eraro { linio, mesaĝo: format!("'elekto {nomo}' bezonas almenaŭ unu varianton") });
+        }
+        Ok(Ordono::Elekto(ElektoDifino { nomo, variantoj, linio }))
+    }
+
+    /// `kongruu esprimo { ŝablono => { ... } ... }`
+    fn kongruu(&mut self) -> Result<Ordono, Eraro> {
+        let linio = self.antaŭeniri().linio; // "kongruu"
+        let esprimo = self.esprimo()?;
+        self.konsumi(TokenTipo::MaldekstraVinkto, "Mankas '{' post la esprimo de 'kongruu'")?;
+        let mut kazoj = Vec::new();
+        while self.rigardi().tipo != TokenTipo::DekstraVinkto && !self.ĉe_fino() {
+            let k_linio = self.rigardi().linio;
+            let ŝablono = self.ŝablono()?;
+            self.konsumi(TokenTipo::Sago, "Mankas '=>' post la ŝablono")?;
+            let korpo = self.bloko()?;
+            kazoj.push(Kazo { ŝablono, korpo, linio: k_linio });
+        }
+        self.konsumi(TokenTipo::DekstraVinkto, "Mankas '}' por fermi 'kongruu'")?;
+        Ok(Ordono::Kongruu { esprimo, kazoj, linio })
+    }
+
+    /// Un patrón: `Formo.Cirklo(r)`, `Koloro.Ruĝa`, `42`, `"saluton"`, `vera`, `nenio`, `alie`.
+    fn ŝablono(&mut self) -> Result<Ŝablono, Eraro> {
+        let token = self.rigardi().clone();
+        match token.tipo {
+            TokenTipo::Alie => {
+                self.antaŭeniri();
+                Ok(Ŝablono::Ĉio)
+            }
+            TokenTipo::Identigilo(elekto) => {
+                self.antaŭeniri();
+                self.konsumi(TokenTipo::Punkto, &format!("Mankas '.' post '{elekto}' (ekz. '{elekto}.Varianto')"))?;
+                let varianto = self.nomo("Atendis nomon de varianto")?;
+                let mut ligoj = Vec::new();
+                if self.kongruas(TokenTipo::MaldekstraKrampo) {
+                    loop {
+                        ligoj.push(self.nomo("Atendis nomon (aŭ '_') por la datumo")?);
+                        if !self.kongruas(TokenTipo::Komo) {
+                            break;
+                        }
+                    }
+                    self.konsumi(TokenTipo::DekstraKrampo, "Mankas ')' post la nomoj")?;
+                }
+                Ok(Ŝablono::Varianto { elekto, varianto, ligoj, linio: token.linio })
+            }
+            TokenTipo::Entjero(_)
+            | TokenTipo::Reelo(_)
+            | TokenTipo::Teksto(_)
+            | TokenTipo::Vera
+            | TokenTipo::Malvera
+            | TokenTipo::Nenio
+            | TokenTipo::Minus => Ok(Ŝablono::Valoro(self.unara()?)),
+            _ => Err(Eraro {
+                linio: self.eraro_linio(),
+                mesaĝo: format!(
+                    "Atendis ŝablonon (ekz. 'Formo.Cirklo(r)', nombron, tekston aŭ 'alie'), sed trovis '{}'",
+                    token.teksto
+                ),
+            }),
+        }
+    }
+
     // ---------- Piezas pequeñas ----------
 
     /// Exige un `;` al final de una instrucción.
@@ -554,9 +763,50 @@ impl Sintaksanalizilo {
 
     /// Lee un nombre de tipo: entjero, reelo, teksto, bulea, o el nombre
     /// de una clase o interfaz. Que esa clase exista lo verifica el intérprete.
+    ///
+    /// Las colecciones pueden llevar el tipo de sus elementos entre `< >`:
+    /// `listo<entjero>`, `vortaro<teksto, listo<reelo>>`, `opo<entjero, teksto>`.
     fn tipo(&mut self) -> Result<Tipo, Eraro> {
+        let linio = self.rigardi().linio;
         let nomo = self.nomo("Atendis tipon (entjero, reelo, teksto, bulea aŭ nomo de klaso)")?;
-        Ok(Tipo::el_nomo_aŭ_objekto(nomo))
+        let bazo = Tipo::el_nomo_aŭ_objekto(nomo.clone());
+        if !self.kongruas(TokenTipo::Malpli) {
+            return Ok(bazo);
+        }
+        // Parámetros: tipo ("," tipo)* ">"
+        let mut parametroj = vec![self.tipo()?];
+        while self.kongruas(TokenTipo::Komo) {
+            parametroj.push(self.tipo()?);
+        }
+        self.konsumi(TokenTipo::Pli, &format!("Mankas '>' por fermi '{nomo}<...'"))?;
+
+        // Cuántos parámetros lleva cada colección.
+        let atendataj = match bazo {
+            Tipo::Listo(_) | Tipo::Aro(_) | Tipo::Stako(_) | Tipo::Vico(_) => Some(1),
+            Tipo::Vortaro(_) => Some(2),
+            Tipo::Opo(_) => None, // cualquier cantidad
+            _ => {
+                return Err(Eraro { linio, mesaĝo: format!("La tipo '{nomo}' ne akceptas parametrojn '<...>'") });
+            }
+        };
+        if let Some(n) = atendataj {
+            if parametroj.len() != n {
+                return Err(Eraro {
+                    linio,
+                    mesaĝo: format!("'{nomo}' bezonas {n} tipo(j)n inter '<' kaj '>', sed ricevis {}", parametroj.len()),
+                });
+            }
+        }
+        let mut p = parametroj.into_iter();
+        Ok(match bazo {
+            Tipo::Listo(_) => Tipo::Listo(Some(Box::new(p.next().unwrap()))),
+            Tipo::Aro(_) => Tipo::Aro(Some(Box::new(p.next().unwrap()))),
+            Tipo::Stako(_) => Tipo::Stako(Some(Box::new(p.next().unwrap()))),
+            Tipo::Vico(_) => Tipo::Vico(Some(Box::new(p.next().unwrap()))),
+            Tipo::Vortaro(_) => Tipo::Vortaro(Some(Box::new((p.next().unwrap(), p.next().unwrap())))),
+            Tipo::Opo(_) => Tipo::Opo(Some(p.collect())),
+            _ => unreachable!(),
+        })
     }
 
     /// Analiza la entrada completa como UNA sola expresión.
@@ -697,15 +947,34 @@ impl Sintaksanalizilo {
         })
     }
 
-    /// `a < b`, `a <= b`, `a > b`, `a >= b`
+    /// `a < b`, `a <= b`, `a > b`, `a >= b`, `a en kolekto`
     fn komparo(&mut self) -> Result<Esprimo, Eraro> {
-        self.binara(Self::termo, |t| match t {
+        self.binara(Self::intervalo, |t| match t {
+            TokenTipo::En => Some(Operatoro::En),
             TokenTipo::Malpli => Some(Operatoro::MalpliOl),
             TokenTipo::MalpliEgala => Some(Operatoro::MalpliOlEgaleco),
             TokenTipo::Pli => Some(Operatoro::PliOl),
             TokenTipo::PliEgala => Some(Operatoro::PliOlEgaleco),
             _ => None,
         })
+    }
+
+    /// `a..b` o `a..=b`. Uno solo: `1..2..3` no tiene sentido.
+    fn intervalo(&mut self) -> Result<Esprimo, Eraro> {
+        let komenco = self.termo()?;
+        let inkluziva = match self.rigardi().tipo {
+            TokenTipo::Punktoj => false,
+            TokenTipo::PunktojEgala => true,
+            _ => return Ok(komenco),
+        };
+        let linio = self.antaŭeniri().linio;
+        // `l[2..]`: sin final antes del `]` significa "hasta el final".
+        if !inkluziva && self.rigardi().tipo == TokenTipo::DekstraKvadrata {
+            let fino = Box::new(Esprimo::Entjero(i64::MAX));
+            return Ok(Esprimo::Intervalo { komenco: Box::new(komenco), fino, inkluziva, linio });
+        }
+        let fino = self.termo()?;
+        Ok(Esprimo::Intervalo { komenco: Box::new(komenco), fino: Box::new(fino), inkluziva, linio })
     }
 
     /// `a + b`, `a - b`
@@ -749,7 +1018,18 @@ impl Sintaksanalizilo {
     /// Así `a.b.c()` se lee como "de a, el campo b, y de eso, llamar a c".
     fn postfiksa(&mut self) -> Result<Esprimo, Eraro> {
         let mut esprimo = self.primara()?;
-        while self.rigardi().tipo == TokenTipo::Punkto {
+        loop {
+            // kolekto[indekso]
+            if self.rigardi().tipo == TokenTipo::MaldekstraKvadrata {
+                let linio = self.antaŭeniri().linio;
+                let indekso = self.indekso(linio)?;
+                self.konsumi(TokenTipo::DekstraKvadrata, "Mankas ']' post la indekso")?;
+                esprimo = Esprimo::Indeksado { objekto: Box::new(esprimo), indekso: Box::new(indekso), linio };
+                continue;
+            }
+            if self.rigardi().tipo != TokenTipo::Punkto {
+                break;
+            }
             let linio = self.antaŭeniri().linio; // "."
             let nomo = self.nomo("Atendis nomon de kampo aŭ metodo post '.'")?;
             esprimo = if self.kongruas(TokenTipo::MaldekstraKrampo) {
@@ -827,11 +1107,43 @@ impl Sintaksanalizilo {
 
             // Paréntesis: "(" esprimo ")". No crean un nodo propio en el AST;
             // solo cambian la forma del árbol: (1 + 2) * 3.
+            //
+            // Con una coma adentro es una tupla: (1, 2), (1,). Vacío, (), también.
             TokenTipo::MaldekstraKrampo => {
+                if self.kongruas(TokenTipo::DekstraKrampo) {
+                    return Ok(Esprimo::Opo { elementoj: Vec::new(), linio });
+                }
                 let interna = self.esprimo()?;
+                if self.kongruas(TokenTipo::Komo) {
+                    let mut elementoj = vec![interna];
+                    elementoj.extend(self.listo_de_esprimoj(TokenTipo::DekstraKrampo, "Mankas ')' por fermi la opon")?);
+                    return Ok(Esprimo::Opo { elementoj, linio });
+                }
                 // "Mankas ')'" = "Falta ')'"
                 self.konsumi(TokenTipo::DekstraKrampo, "Mankas ')' post la esprimo")?;
                 Ok(interna)
+            }
+
+            // [1, 2, 3]
+            TokenTipo::MaldekstraKvadrata => {
+                let elementoj = self.listo_de_esprimoj(TokenTipo::DekstraKvadrata, "Mankas ']' por fermi la liston")?;
+                Ok(Esprimo::Listo { elementoj, linio })
+            }
+
+            // {"ŝlosilo": valoro, ...}
+            TokenTipo::MaldekstraVinkto => {
+                let mut paroj = Vec::new();
+                while self.rigardi().tipo != TokenTipo::DekstraVinkto {
+                    let ŝlosilo = self.esprimo()?;
+                    self.konsumi(TokenTipo::Dupunkto, "Mankas ':' inter ŝlosilo kaj valoro en vortaro")?;
+                    let valoro = self.esprimo()?;
+                    paroj.push((ŝlosilo, valoro));
+                    if !self.kongruas(TokenTipo::Komo) {
+                        break;
+                    }
+                }
+                self.konsumi(TokenTipo::DekstraVinkto, "Mankas '}' por fermi la vortaron")?;
+                Ok(Esprimo::Vortaro { paroj, linio })
             }
 
             alia => Err(Eraro {
@@ -914,6 +1226,7 @@ mod testoj {
                     Operatoro::PliOlEgaleco => ">=",
                     Operatoro::Kaj => "kaj",
                     Operatoro::Au => "aŭ",
+                    Operatoro::En => "en",
                     _ => "?",
                 };
                 format!("({} {s} {})", presi(maldekstra), presi(dekstra))
@@ -928,6 +1241,22 @@ mod testoj {
                 format!("nova {klaso}({})", a.join(", "))
             }
             Esprimo::Mem { .. } => "mem".into(),
+            Esprimo::Listo { elementoj, .. } => {
+                let a: Vec<String> = elementoj.iter().map(presi).collect();
+                format!("[{}]", a.join(", "))
+            }
+            Esprimo::Vortaro { paroj, .. } => {
+                let a: Vec<String> = paroj.iter().map(|(k, v)| format!("{}: {}", presi(k), presi(v))).collect();
+                format!("{{{}}}", a.join(", "))
+            }
+            Esprimo::Opo { elementoj, .. } => {
+                let a: Vec<String> = elementoj.iter().map(presi).collect();
+                format!("opo({})", a.join(", "))
+            }
+            Esprimo::Intervalo { komenco, fino, inkluziva, .. } => {
+                format!("({}{}{})", presi(komenco), if *inkluziva { "..=" } else { ".." }, presi(fino))
+            }
+            Esprimo::Indeksado { objekto, indekso, .. } => format!("{}[{}]", presi(objekto), presi(indekso)),
             Esprimo::PatraAlvoko { metodo, argumentoj, .. } => {
                 let a: Vec<String> = argumentoj.iter().map(presi).collect();
                 match metodo {
@@ -1167,7 +1496,7 @@ mod testoj {
     fn valorizi_al_ne_variablo() {
         assert_eq!(
             eraroj("1 + 2 = 3;")[0].mesaĝo,
-            "Oni povas valorizi nur variablon aŭ kampon (maldekstre de '=')"
+            "Oni povas valorizi nur variablon, kampon aŭ indekson (maldekstre de '=')"
         );
     }
 
@@ -1279,6 +1608,99 @@ mod testoj {
     fn eraro_en_klaso_ne_kaskadas() {
         let e = eraroj("klaso A {\n nomo;\n funkcio f() { }\n}\nestu = 1;");
         assert_eq!(e.iter().map(|e| e.linio).collect::<Vec<_>>(), vec![2, 5]);
+    }
+
+    #[test]
+    fn haltu_kaj_daŭrigu() {
+        let p = programo("dum vera { haltu; }\npor x en l { se x { daŭrigu; } }");
+        assert!(matches!(&p[0], Ordono::Dum { korpo, .. } if matches!(korpo[0], Ordono::Haltu { .. })));
+        assert_eq!(eraroj("haltu;")[0].mesaĝo, "'haltu' nur eblas ene de ciklo ('dum' aŭ 'por')");
+        assert_eq!(eraroj("se vera { daŭrigu; }")[0].mesaĝo, "'daŭrigu' nur eblas ene de ciklo ('dum' aŭ 'por')");
+        // Una función dentro de un ciclo no puede cortar ese ciclo.
+        assert_eq!(
+            eraroj("dum vera { funkcio f() { haltu; } }")[0].mesaĝo,
+            "'haltu' nur eblas ene de ciklo ('dum' aŭ 'por')"
+        );
+        // Sistema x: "dauxrigu" es lo mismo que "daŭrigu".
+        assert!(matches!(&programo("dum vera { dauxrigu; }")[0], Ordono::Dum { korpo, .. } if matches!(korpo[0], Ordono::Daŭrigu { .. })));
+    }
+
+    // ---------- Colecciones ----------
+
+    #[test]
+    fn kolektaj_literaloj() {
+        assert_eq!(montri("[1, 2 + 3, []]"), "[1, (2 + 3), []]");
+        assert_eq!(montri("[1, 2,]"), "[1, 2]");
+        assert_eq!(montri(r#"{"a": 1, "b": [2]}"#), r#"{"a": 1, "b": [2]}"#);
+        assert_eq!(montri("{}"), "{}");
+        assert_eq!(montri("(1, 2)"), "opo(1, 2)");
+        assert_eq!(montri("(1,)"), "opo(1)");
+        assert_eq!(montri("()"), "opo()");
+        assert_eq!(montri("(1)"), "1");
+    }
+
+    #[test]
+    fn indeksoj_kaj_intervaloj() {
+        assert_eq!(montri("l[0]"), "l[0]");
+        assert_eq!(montri("m[1][2].x[3]"), "m[1][2].x[3]");
+        assert_eq!(montri("l[1..n + 1]"), "l[(1..(n + 1))]");
+        assert_eq!(montri("0..=10"), "(0..=10)");
+        assert_eq!(montri("l[2..]"), "l[(2..9223372036854775807)]");
+        assert_eq!(montri("l[..3]"), "l[(0..3)]");
+        assert_eq!(montri("l[..]"), "l[(0..9223372036854775807)]");
+        assert_eq!(montri("x en 0..10 kaj y en l"), "((x en (0..10)) kaj (y en l))");
+    }
+
+    #[test]
+    fn generaj_tipoj() {
+        let p = programo("estu v: vortaro<teksto, listo<entjero>> = {};\nestu o: opo<entjero, teksto, bulea> = (1, \"a\", vera);");
+        let Ordono::Estu { tipo: Some(t), .. } = &p[0] else { panic!() };
+        assert_eq!(t.nomo(), "vortaro<teksto, listo<entjero>>");
+        let Ordono::Estu { tipo: Some(t), .. } = &p[1] else { panic!() };
+        assert_eq!(t.nomo(), "opo<entjero, teksto, bulea>");
+        assert_eq!(
+            eraroj("estu l: listo<entjero, teksto> = [];")[0].mesaĝo,
+            "'listo' bezonas 1 tipo(j)n inter '<' kaj '>', sed ricevis 2"
+        );
+        assert_eq!(eraroj("estu x: entjero<teksto> = 1;")[0].mesaĝo, "La tipo 'entjero' ne akceptas parametrojn '<...>'");
+    }
+
+    #[test]
+    fn indeksa_asigno() {
+        let p = programo("l[0] = 5;\nv[\"a\"][1] = 2;");
+        assert!(matches!(&p[0], Ordono::IndeksAsigno { .. }));
+        assert!(matches!(&p[1], Ordono::IndeksAsigno { objekto: Esprimo::Indeksado { .. }, .. }));
+    }
+
+    #[test]
+    fn por_ciklo() {
+        let p = programo("por x en [1, 2] { presu x; }\npor i, x en l { }");
+        assert!(matches!(&p[0], Ordono::Por { variabloj, .. } if variabloj == &vec!["x".to_string()]));
+        assert!(matches!(&p[1], Ordono::Por { variabloj, .. } if variabloj.len() == 2));
+        assert_eq!(eraroj("por x [1] { }")[0].mesaĝo, "Mankas 'en' en 'por' (ekz. 'por x en listo'), sed trovis '['");
+    }
+
+    #[test]
+    fn elekto_kaj_kongruu() {
+        let p = programo(
+            "elekto Formo { Cirklo(reelo), Rektangulo(reelo, reelo), Punkto, }\n\
+             kongruu f {\n\
+               Formo.Cirklo(r) => { presu r; }\n\
+               Formo.Punkto => { }\n\
+               42 => { }\n\
+               -1 => { }\n\
+               \"a\" => { }\n\
+               alie => { }\n\
+             }",
+        );
+        let Ordono::Elekto(e) = &p[0] else { panic!() };
+        assert_eq!(e.variantoj.len(), 3);
+        assert_eq!(e.variantoj[1].kampoj, vec![Tipo::Reelo, Tipo::Reelo]);
+        let Ordono::Kongruu { kazoj, .. } = &p[1] else { panic!() };
+        assert_eq!(kazoj.len(), 6);
+        assert!(matches!(&kazoj[0].ŝablono, Ŝablono::Varianto { ligoj, .. } if ligoj == &vec!["r".to_string()]));
+        assert!(matches!(&kazoj[5].ŝablono, Ŝablono::Ĉio));
+        assert_eq!(eraroj("kongruu x { Formo.A { } }")[0].mesaĝo, "Mankas '=>' post la ŝablono, sed trovis '{'");
     }
 
     /// Si falta algo al final, el error apunta a la última línea con código,
